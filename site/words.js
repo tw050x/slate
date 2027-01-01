@@ -10,6 +10,7 @@ const LANGUAGES = [
     justPast: 'just past ',
     nearly: 'nearly ',
     fixes: [],
+    mistakes: { twelve: 'twelbe', one: 'onw', two: 'twk', three: 'thrwe', four: 'foir', five: 'fivw', six: 'skx', seven: 'sevwn', eight: 'eihht', nine: 'ninw', ten: 'twn', eleven: 'elevwn', clock: 'clovk', quarter: 'quartwr', twenty: 'twemty', half: 'hakf', past: 'pzst', just: 'jusr', nearly: 'nearky' },
   },
   {
     codes: ['de'],
@@ -19,6 +20,7 @@ const LANGUAGES = [
     justPast: 'kurz nach ',
     nearly: 'gleich ',
     fixes: [['eins Uhr', 'ein Uhr']],
+    mistakes: { zwölf: 'zwölg', eins: 'eims', zwei: 'zwri', drei: 'dtei', vier: 'virr', fünf: 'fünv', sechs: 'sechd', sieben: 'siebrn', acht: 'axht', neun: 'nrun', zehn: 'zrhn', elf: 'rlf', Uhr: 'Uhe', nach: 'nsch', Viertel: 'Viertrl', zwanzig: 'zwamzig', halb: 'hslb', vor: 'vpr', kurz: 'kurx', gleich: 'gleoch' },
   },
   {
     codes: ['fr'],
@@ -28,6 +30,7 @@ const LANGUAGES = [
     justPast: 'juste après ',
     nearly: 'presque ',
     fixes: [['midi et demie', 'midi et demi'], ['minuit et demie', 'minuit et demi']],
+    mistakes: { midi: 'mifi', minuit: 'minuiy', une: 'unr', deux: 'drux', trois: 'troid', quatre: 'quatrr', cinq: 'cimq', six: 'sjx', sept: 'srpt', huit: 'huir', neuf: 'nruf', dix: 'djx', onze: 'onzr', heure: 'heurz', heures: 'heurrs', quart: 'quarr', vingt: 'vimgt', demie: 'demje', demi: 'demj', moins: 'moims', juste: 'jusre', après: 'aprèd', presque: 'presqie' },
   },
   {
     codes: ['es'],
@@ -37,6 +40,7 @@ const LANGUAGES = [
     justPast: 'poco más de ',
     nearly: 'casi ',
     fixes: [],
+    mistakes: { doce: 'docr', una: 'unz', dos: 'dps', tres: 'trws', cuatro: 'cuatrp', cinco: 'cimco', seis: 'sris', siete: 'siwte', ocho: 'ochp', nueve: 'nurve', diez: 'dirz', once: 'oncr', cuarto: 'cuartp', veinte: 'veimte', veinticinco: 'veintixinco', media: 'mrdia', menos: 'menps', poco: 'pocp', más: 'mád', casi: 'cssi' },
   },
   {
     codes: ['it'],
@@ -46,6 +50,7 @@ const LANGUAGES = [
     justPast: 'poco dopo ',
     nearly: 'quasi ',
     fixes: [],
+    mistakes: { dodici: 'dodoci', una: 'unz', due: 'dur', tre: 'trw', quattro: 'quattrp', cinque: 'cinqie', sei: 'swi', sette: 'settw', otto: 'ottp', nove: 'novr', dieci: 'dirci', undici: 'umdici', quarto: 'quartp', venti: 'vemti', venticinque: 'ventixinque', mezza: 'mezzs', meno: 'menp', poco: 'pocp', dopo: 'dopp', quasi: 'qussi' },
   },
   {
     codes: ['pt'],
@@ -55,6 +60,7 @@ const LANGUAGES = [
     justPast: 'pouco mais de ',
     nearly: 'quase ',
     fixes: [['uma horas', 'uma hora'], ['para as uma', 'para a uma']],
+    mistakes: { doze: 'dozr', uma: 'umz', duas: 'duzs', três: 'trêd', quatro: 'quatrp', cinco: 'cimco', seis: 'sris', sete: 'setr', oito: 'oitp', nove: 'novr', dez: 'drz', onze: 'onzr', horas: 'hotas', hora: 'horz', quinze: 'quimze', vinte: 'vimte', meia: 'mwia', para: 'psra', pouco: 'poucp', mais: 'mzis', quase: 'quasr' },
   },
   {
     codes: ['nl'],
@@ -64,6 +70,7 @@ const LANGUAGES = [
     justPast: 'iets na ',
     nearly: 'bijna ',
     fixes: [],
+    mistakes: { twaalf: 'twaalg', één: 'éém', twee: 'twre', drie: 'drje', vier: 'virr', vijf: 'vijv', zes: 'zrs', zeven: 'zevrn', acht: 'axht', negen: 'negem', tien: 'tirn', elf: 'rlf', uur: 'uut', over: 'ovrr', kwart: 'kwarr', voor: 'vopr', half: 'hakf', iets: 'ietd', bijna: 'bijma' },
   },
   {
     codes: ['sv'],
@@ -73,6 +80,7 @@ const LANGUAGES = [
     justPast: 'strax efter ',
     nearly: 'nästan ',
     fixes: [],
+    mistakes: { tolv: 'tolb', ett: 'rtt', två: 'tbå', tre: 'trw', fyra: 'fyrs', fem: 'frm', sex: 'swx', sju: 'sji', åtta: 'åtts', nio: 'nii', tio: 'tii', elva: 'elvs', klockan: 'klovkan', över: 'övrr', kvart: 'kvarr', tjugo: 'tjugp', halv: 'hakv', strax: 'strzx', efter: 'eftwr', nästan: 'nästsn' },
   },
   {
     codes: ['da'],
@@ -82,6 +90,7 @@ const LANGUAGES = [
     justPast: 'kort efter ',
     nearly: 'næsten ',
     fixes: [],
+    mistakes: { tolv: 'tolb', et: 'rt', to: 'tp', tre: 'trw', fire: 'firw', fem: 'frm', seks: 'srks', syv: 'syb', otte: 'ottr', ni: 'nj', ti: 'tj', elleve: 'ellrve', klokken: 'klokkwn', over: 'ovrr', kvart: 'kvarr', tyve: 'tyvr', halv: 'hakv', kort: 'korr', efter: 'eftwr', næsten: 'næstwn' },
   },
   {
     codes: ['nb', 'no', 'nn'],
@@ -91,6 +100,7 @@ const LANGUAGES = [
     justPast: 'like etter ',
     nearly: 'nesten ',
     fixes: [],
+    mistakes: { tolv: 'tolb', ett: 'rtt', to: 'tp', tre: 'trw', fire: 'firw', fem: 'frm', seks: 'srks', sju: 'sji', åtte: 'åttr', ni: 'nj', ti: 'tj', elleve: 'ellrve', klokken: 'klokkwn', over: 'ovrr', kvart: 'kvarr', på: 'pq', halv: 'hakv', like: 'likr', etter: 'ettwr', nesten: 'nestwn' },
   },
 ];
 
@@ -113,4 +123,12 @@ export function inWords(language, hour, minute) {
   let time = language.fives[fives % 12].replace('{h}', name(now)).replace('{n}', name(now + 1));
   for (const [from, to] of language.fixes) time = time.replace(from, to);
   return side + time;
+}
+
+// Every way to get one word of a time wrong, all chosen by hand.
+export function mistakes(language, time) {
+  return [...time.matchAll(/\p{L}+/gu)].flatMap(({ 0: word, index }) => {
+    const wrong = language.mistakes[word];
+    return wrong ? [time.slice(0, index) + wrong + time.slice(index + word.length)] : [];
+  });
 }

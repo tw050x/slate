@@ -1,6 +1,7 @@
 mod activity;
 mod agents;
 mod blocks;
+mod clock;
 mod info;
 mod input;
 mod layout;
@@ -27,7 +28,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Rgb;
 use arboard::Clipboard;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{
@@ -39,10 +40,11 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{CursorIcon, Window, WindowId};
 
 use activity::Status;
+use clock::Clock;
 use info::Info;
 use layout::{Arrangement, Frame, Overview, PaneId, Rect, Resize, Strip};
 use pane::{GridSize, Pane, PaneEvent};
-use rain::{Rain, Shown};
+use rain::Shown;
 use render::{PaneView, Renderer};
 use view::{INDENT, View};
 
@@ -146,12 +148,10 @@ impl ApplicationHandler<PaneEvent> for App {
             state.window.request_redraw();
         }
         let (clock, until_next) = info::clock();
-        if clock != state.clock {
-            state.old_clock = std::mem::replace(&mut state.clock, clock);
-            state.clock_rain = Rain::start();
+        if state.clock.update(clock, !state.covered) {
             state.window.request_redraw();
         }
-        let next = Instant::now() + until_next;
+        let next = (Instant::now() + until_next).min(state.clock.due());
         let next = [
             state.info_due,
             state.activity_due,
@@ -239,10 +239,7 @@ struct State {
     covered: bool,
     /// When to draw a frame that was put off.
     redraw_due: Option<Instant>,
-    clock: String,
-    /// What the clock said before, and when it changed.
-    old_clock: String,
-    clock_rain: Rain,
+    clock: Clock,
 }
 
 impl State {
@@ -290,9 +287,7 @@ impl State {
             opened: Instant::now(),
             covered: false,
             redraw_due: None,
-            old_clock: clock.clone(),
-            clock,
-            clock_rain: Rain::start(),
+            clock: Clock::new(clock),
         };
         state.strip = Strip::new(first, state.new_share());
         state.rearrange();
@@ -648,13 +643,10 @@ impl State {
             room if room < full => words::plain(clock).into(),
             _ => clock.into(),
         };
-        let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
-        // They end in the same place.
-        let length = old.chars().count().max(new.chars().count());
-        let pad = |text: &str| format!("{text:>length$}").chars().collect::<Vec<_>>();
+        let (places, length) = self.clock.places(fitted);
         let right = self.window.inner_size().width as f32;
         let (y, fall) = (self.top_bar_text(), self.points(theme::RAIN_ROW));
-        for each in self.clock_rain.places(&pad(&old), &pad(&new)) {
+        for each in places {
             let (letter, color, strength) = match each.shown {
                 Shown::Letter(letter) => (letter, theme::CLOCK, 1.0),
                 Shown::Scrambled(letter) => (letter, theme::SCRAMBLED, 1.0),
@@ -945,6 +937,7 @@ impl State {
             if !self.visible(id) {
                 continue;
             }
+            self.draw_info(id, rect);
             let Some(pane) = self.panes.get(&id) else {
                 continue;
             };
@@ -963,11 +956,6 @@ impl State {
                 };
                 self.renderer.card(card, radius, theme::CARD);
             }
-            // What falls from it shows on the cards, and behind the text.
-            self.draw_info(id, rect);
-            let Some(pane) = self.panes.get(&id) else {
-                continue;
-            };
             let term = pane.term.lock();
             self.renderer.pane(&PaneView {
                 term: &term,
@@ -996,7 +984,7 @@ impl State {
         // What falls from the time passes behind the overview.
         self.draw_clock();
         let pulse = self.draw_overview();
-        if let Some(next) = self.next_swap().into_iter().chain(pulse).min() {
+        if let Some(next) = self.clock.next_frame().into_iter().chain(pulse).min() {
             self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
         }
         self.window.pre_present_notify();
@@ -1045,21 +1033,6 @@ impl State {
         wait
     }
 
-    /// When to draw the next letter of any text that is changing.
-    fn next_swap(&self) -> Option<Instant> {
-        let shown = self
-            .panes
-            .iter()
-            .filter(|(id, pane)| !pane.bare && self.visible(**id));
-        let panes = shown.filter_map(|(_, pane)| {
-            let [old, new] = info_change(pane);
-            pane.info_rain.next(&old, &new)
-        });
-        let clocks = [&self.old_clock, &self.clock].map(|clock| clock.as_bytes());
-        let clock = self.clock_rain.next(clocks[0], clocks[1]);
-        panes.chain(clock).min()
-    }
-
     /// The folder and branch at the bottom of a pane, with the input field below them. Agents have
     /// their own idea of where they are, so they go without.
     fn draw_info(&mut self, id: PaneId, rect: Rect) {
@@ -1069,35 +1042,12 @@ impl State {
         let cw = self.renderer.text.cell_width;
         let padding = self.points(theme::PADDING);
         let (mut x, y) = (rect.x + padding, self.info_top(rect, pane));
-        let fall = self.points(theme::RAIN_ROW * theme::FONT_SIZE / theme::SMALL_FONT_SIZE);
-        let [old, new] = info_change(pane);
-        let (letters, drops): (Vec<_>, Vec<_>) = pane
-            .info_rain
-            .places(&old, &new)
-            .into_iter()
-            .partition(|each| each.row == 0);
-
-        let letters = letters.into_iter().map(|each| match each.shown {
-            Shown::Letter(letter) => letter,
-            Shown::Scrambled(letter) | Shown::Drop(letter, _) => (letter, theme::SCRAMBLED),
-        });
-        let letters: Vec<_> = letters.collect();
-        let mut left = Vec::new();
+        let columns = pane.size.columns;
+        let letters = info_letters(&pane.info, columns);
         for run in letters.chunk_by(|a, b| a.1 == b.1) {
             let text: String = run.iter().map(|(letter, _)| letter).collect();
-            self.renderer.label(&text, [x, y], run[0].1, 1.0);
-            for (letter, _) in run {
-                left.push(x);
-                x += letter.width().unwrap_or(0) as f32 * cw;
-            }
-        }
-        for each in drops {
-            if let Shown::Drop(letter, strength) = each.shown {
-                let place = [left[each.index], y + each.row as f32 * fall];
-                let strength = strength * theme::RAIN;
-                self.renderer
-                    .label(&letter.to_string(), place, theme::CLOCK, strength);
-            }
+            self.renderer.label(&text, [x, y], run[0].1);
+            x += text.width() as f32 * cw;
         }
     }
 
@@ -1487,16 +1437,6 @@ impl State {
 }
 
 /// The folder and then the branch, each in its colour, in at most `columns`.
-/// The folder and branch before and after they last changed, which start in the same place.
-fn info_change(pane: &Pane) -> [Vec<(char, Rgb)>; 2] {
-    let mut change = [&pane.old_info, &pane.info].map(|info| info_letters(info, pane.size.columns));
-    let length = change[0].len().max(change[1].len());
-    for letters in &mut change {
-        letters.resize(length, (' ', theme::INFO));
-    }
-    change
-}
-
 fn info_letters(info: &Info, columns: usize) -> Vec<(char, Rgb)> {
     let branch = info::fit(info.branch.as_deref().unwrap_or_default(), columns);
     let gap = if branch.is_empty() { 0 } else { INFO_GAP };

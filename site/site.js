@@ -2,7 +2,7 @@
 // window slides to where you are needed. One clock drives it all, and the dots that fill up, so
 // they always agree.
 
-import { inWords, pick } from './words.js';
+import { inWords, mistakes, pick } from './words.js';
 
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TYPE = 62; // ms a letter, give or take
@@ -15,7 +15,7 @@ const ARRIVE = 900; // from starting to slide to starting to type
 const FADE = 450; // at the very end
 // When the time changes, as in src/rain.rs: code starts to fall within SPREAD, takes FALL a row from
 // ROWS above the time to ROWS below, and fades over TRAIL. Letters it hits scramble for a while.
-const [SPREAD, SCRAMBLE, FALL, TRAIL, FLICKER, ROWS] = [500, 380, 80, 620, 70, 2];
+const [SPREAD, SCRAMBLE, FALL, TRAIL, FLICKER, ROWS] = [250, 380, 80, 620, 70, 2];
 const CODE = [...'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾅﾆﾇﾈﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾗﾘﾙﾚﾛﾜﾝ012345789:=*+<>'];
 const NOTICEABLE = 500; // how long work has to take before the overview shows it, as in src/activity.rs
 
@@ -336,8 +336,9 @@ new ResizeObserver(() => {
 if (still) dots[0].button.click();
 else requestAnimationFrame(frame);
 
-// Change the time into the next one, a letter at a time, while code rains through it from above.
-function change(to) {
+// Change the time into the next one while code rains through it from above: through all of it, or
+// only the letters that differ.
+function change(to, all = true) {
   clearInterval(clock.timer);
   rain.replaceChildren();
   const from = clock.textContent;
@@ -346,7 +347,7 @@ function change(to) {
   const length = Math.max(from.length, to.length);
   const [old, target] = [[...from.padStart(length)], [...to.padStart(length)]];
   const any = () => CODE[Math.floor(Math.random() * CODE.length)];
-  const begin = old.map((letter, i) => (letter === target[i] ? Infinity : Math.random() * SPREAD));
+  const begin = old.map((letter, i) => (letter === target[i] && !all ? Infinity : Math.random() * SPREAD));
   const drops = begin.flatMap((at, i) => (at === Infinity ? [] : [-2, -1, 1, 2].map((row) => {
     const drop = element('span', '', any());
     drop.style.cssText = `right: ${length - 1 - i}ch; top: ${row * 9.5}px; animation: fall ${TRAIL}ms linear ${at + (row + ROWS) * FALL}ms both`;
@@ -373,5 +374,21 @@ let said = time();
 setInterval(() => {
   if (said === time()) return;
   said = time();
+  clearTimeout(clock.error);
   change(said);
+  later();
 }, 1000);
+
+// Now and then a letter is wrong, and put right a moment later, as in src/clock.rs.
+const later = () => (clock.error = setTimeout(mistake, 8000 + Math.random() * 17000));
+
+function mistake() {
+  if (still || document.hidden) return later();
+  const wrong = mistakes(language, said);
+  change(wrong[Math.floor(Math.random() * wrong.length)], false);
+  clock.error = setTimeout(() => {
+    change(said, false);
+    later();
+  }, 2400);
+}
+later();

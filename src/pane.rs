@@ -22,7 +22,6 @@ use crate::activity::{Activity, Program};
 use crate::agents;
 use crate::info::Info;
 use crate::layout::PaneId;
-use crate::rain::Rain;
 use crate::shell;
 use crate::theme;
 use crate::view::View;
@@ -90,9 +89,6 @@ pub struct Pane {
     pty: File,
     /// The folder and branch the pane is in, or the last ones known.
     pub info: Info,
-    /// What they were before, and when they changed.
-    pub old_info: Info,
-    pub info_rain: Rain,
     /// When the input field went away, until that is shown.
     pub submitted: Option<Instant>,
     pub activity: Activity,
@@ -145,8 +141,6 @@ impl Pane {
             sender,
             pty: pty_handle,
             info: Info::default(),
-            old_info: Info::default(),
-            info_rain: Rain::start(),
             submitted: None,
             activity: Activity::default(),
             bare: false,
@@ -196,15 +190,7 @@ impl Pane {
             return false;
         };
         let changed = info != self.info;
-        let moved = info.folder != self.info.folder || info.branch != self.info.branch;
-        let old = std::mem::replace(&mut self.info, info);
-        if old.folder.is_empty() {
-            // Only just opened, so there is nothing to change from.
-            self.old_info = self.info.clone();
-        } else if moved {
-            self.old_info = old;
-            self.info_rain = Rain::start();
-        }
+        self.info = info;
         changed
     }
 

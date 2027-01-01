@@ -1,5 +1,6 @@
 //! Every look-and-feel decision lives here. There is no config file by design.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use alacritty_terminal::term::color::Colors;
@@ -109,7 +110,7 @@ pub const IDLE_FOCUSED: Rgb = rgb(0x3a4047);
 pub const FINISHED: Rgb = ANSI[2];
 /// Panes that are working, when it isn't an agent with a colour of its own.
 pub const WORKING: Rgb = ANSI[4];
-/// Letters of the time, a folder or a branch while they are changing.
+/// Letters of the time while they are changing.
 pub const SCRAMBLED: Rgb = rgb(0xb5f2c9);
 /// How brightly letters fall through those at first, from 0 to 1.
 pub const RAIN: f32 = 0.8;
@@ -117,6 +118,10 @@ pub const RAIN: f32 = 0.8;
 pub const RAIN_ROWS: i32 = 2;
 pub const RAIN_ROW: f32 = 9.5;
 pub const RAIN_FRAME: Duration = Duration::from_millis(33);
+/// How long until the time next gets a letter wrong, at random, and how long until that is put
+/// right.
+pub const ERROR_EVERY: Range<Duration> = Duration::from_secs(20)..Duration::from_secs(60);
+pub const ERROR_HOLD: Duration = Duration::from_millis(2400);
 /// How strongly the focused pane glows while it works, next to 1 for the others. You are already
 /// looking at it.
 pub const FOCUSED_GLOW: f32 = 0.45;
