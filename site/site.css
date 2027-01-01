@@ -1,7 +1,7 @@
 /* The app's own colours and measurements, from src/theme.rs. */
 :root {
   --background: #121416; --text: #dfe2e6; --info: #8b939b; --border: #434a52; --card: #1b1e22;
-  --tab: #343a41; --divider: #2e3237; --idle: #282c31; --glow: 100%; --header: #1a1d20; --selection: #2b3036; --slide: cubic-bezier(0.2, 0.7, 0.2, 1); --cursor: #c5cad0;
+  --tab: #343a41; --divider: #2e3237; --idle: #282c31; --glow: 100%; --selection: #2b3036; --slide: cubic-bezier(0.2, 0.7, 0.2, 1); --cursor: #c5cad0;
   --red: #f87171; --green: #4ade80; --yellow: #facc15; --blue: #60a5fa; --cyan: #22d3ee;
 }
 @property --shine { syntax: "<angle>"; inherits: false; initial-value: 315deg; }
@@ -26,7 +26,7 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .window {
   position: relative; display: grid; grid-template: 32px 12px minmax(0, 1fr) / minmax(0, 1fr);
   height: clamp(340px, 58vh, 540px); border-radius: 16px; overflow: hidden;
-  background: linear-gradient(var(--header) 44px, var(--background) 44px);
+  background: var(--background);
   box-shadow: 0 24px 70px rgb(0 0 0 / 0.45);
 }
 
@@ -59,7 +59,7 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .clock { flex: none; margin-left: auto; padding-left: 10px; color: var(--green); }
 
 /* The whole strip in miniature. */
-.overview { position: relative; display: flex; gap: 2px; background: var(--header); }
+.overview { position: relative; display: flex; gap: 2px; }
 .overview i { flex: 1 1 0; background: var(--idle); }
 .overview i.focus { background: #3a4047; --glow: 45%; }
 .overview i.finished { background: var(--green); }

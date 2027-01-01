@@ -978,13 +978,14 @@ impl State {
         for divider in &self.arrangement.dividers {
             self.renderer.divider(*divider, fade.min(divider.h));
         }
+        // The card of a command at the very top of a pane can reach past it.
         let header = Rect {
             x: 0.0,
             y: 0.0,
             w: self.window.inner_size().width as f32,
             h: self.frame().area.y,
         };
-        self.renderer.fill(header, theme::HEADER);
+        self.renderer.fill(header, theme::BACKGROUND);
         // What falls from the time passes behind the overview.
         self.draw_clock();
         let pulse = self.draw_overview();

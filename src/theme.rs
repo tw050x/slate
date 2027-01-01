@@ -86,8 +86,6 @@ pub const DIVIDER_FADE: f32 = 64.0;
 pub const SCROLLBACK: usize = 10_000;
 
 pub const BACKGROUND: Rgb = rgb(0x121416);
-/// Behind the top bar and the overview.
-pub const HEADER: Rgb = rgb(0x1a1d20);
 pub const FOREGROUND: Rgb = rgb(0xdfe2e6);
 pub const CURSOR: Rgb = rgb(0xc5cad0);
 /// Behind submitted commands.
