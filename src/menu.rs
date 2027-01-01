@@ -1,36 +1,45 @@
-//! "Check for Updates…" in the slate menu. winit makes the rest of that menu.
+//! "Check for Updates…" in the slate menu, and what it has to say. winit makes the rest of that
+//! menu.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-
-use dispatch2::DispatchQueue;
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSAlert, NSApplication, NSMenuItem};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSMenuItem,
+    NSModalResponse,
+};
 use objc2_foundation::{NSString, ns_string};
+use winit::event_loop::EventLoopProxy;
 
-use crate::update::{self, Outcome};
-
-/// Whether a check that was asked for is still going.
-static BUSY: AtomicBool = AtomicBool::new(false);
+use crate::pane::{Happened, PaneEvent};
+use crate::update::{Outcome, Step};
 
 define_class!(
     // SAFETY: NSObject has no requirements for subclasses, and this has no `Drop`.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
+    #[ivars = EventLoopProxy<PaneEvent>]
     struct Target;
 
     impl Target {
         #[unsafe(method(checkForUpdates:))]
         fn check_for_updates(&self, _sender: Option<&AnyObject>) {
-            check();
+            send(self.ivars(), Step::Asked);
         }
     }
 );
 
+fn send(proxy: &EventLoopProxy<PaneEvent>, step: Step) {
+    // Only fails once the app is exiting.
+    let _ = proxy.send_event(PaneEvent {
+        pane: 0,
+        event: Happened::Updating(step),
+    });
+}
+
 /// Put it below "About slate", once winit has made the menu.
-pub fn add_update_check() {
+pub fn add_update_check(proxy: EventLoopProxy<PaneEvent>) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -38,8 +47,9 @@ pub fn add_update_check() {
     let Some(menu) = bar.and_then(|bar| bar.itemAtIndex(0)?.submenu()) else {
         return;
     };
+    let target = Target::alloc(mtm).set_ivars(proxy);
     // SAFETY: NSObject's `init` takes nothing and returns the object.
-    let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
+    let target: Retained<Target> = unsafe { msg_send![super(target), init] };
     // SAFETY: the target has this method, which takes the sender. Items don't keep their target
     // alive, but they do keep what they represent.
     let item = unsafe {
@@ -56,38 +66,57 @@ pub fn add_update_check() {
     menu.insertItem_atIndex(&item, 1);
 }
 
-fn check() {
-    if BUSY.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    thread::spawn(|| {
-        let outcome = update::check();
-        DispatchQueue::main().exec_async(move || {
-            BUSY.store(false, Ordering::Relaxed);
-            show(&outcome);
-        });
-    });
-}
-
-/// Say what came of it on the window, without holding up what is running there.
-fn show(outcome: &Outcome) {
+/// Say what came of a check on the window, without holding up what is running there. `running` is
+/// how many panes a restart would stop something in.
+pub fn show(outcome: &Outcome, running: usize, proxy: EventLoopProxy<PaneEvent>) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let (title, text) = message(outcome);
+    let app = NSApplication::sharedApplication(mtm);
+    let window = app.mainWindow().or_else(|| app.windows().firstObject());
+    // Not when there is an answer there already.
+    let Some(window) = window.filter(|window| window.attachedSheet().is_none()) else {
+        return;
+    };
+    let (title, text) = message(outcome, running);
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&title));
     alert.setInformativeText(&NSString::from_str(&text));
-    let app = NSApplication::sharedApplication(mtm);
-    if let Some(window) = app.mainWindow().or_else(|| app.windows().firstObject())
-        // Not when there is an answer there already.
-        && window.attachedSheet().is_none()
-    {
+    if !matches!(outcome, Outcome::Ready(_)) {
         alert.beginSheetModalForWindow_completionHandler(&window, None);
+        return;
+    }
+    // Return presses the first, which shouldn't stop anything.
+    let (buttons, restart) = if running == 0 {
+        (["Restart", "Later"], NSAlertFirstButtonReturn)
+    } else {
+        (["Later", "Restart"], NSAlertSecondButtonReturn)
+    };
+    for button in buttons {
+        alert.addButtonWithTitle(&NSString::from_str(button));
+    }
+    let answered = RcBlock::new(move |answer: NSModalResponse| {
+        if answer == restart {
+            send(&proxy, Step::Restart);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(&window, Some(&answered));
+}
+
+/// Quit as cmd+Q does. Closing the window instead crashes macOS when a sheet was only just on it.
+/// Not at once, as winit can't have that while it handles an event.
+pub fn quit() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        let nothing: Option<&AnyObject> = None;
+        // SAFETY: the app has this method, which takes the sender, and that can be nothing.
+        let () = unsafe {
+            msg_send![&app, performSelector: sel!(terminate:), withObject: nothing, afterDelay: 0.0f64]
+        };
     }
 }
 
-fn message(outcome: &Outcome) -> (String, String) {
+fn message(outcome: &Outcome, running: usize) -> (String, String) {
     let this = env!("CARGO_PKG_VERSION");
     match outcome {
         Outcome::Latest => (
@@ -96,7 +125,11 @@ fn message(outcome: &Outcome) -> (String, String) {
         ),
         Outcome::Ready(new) => (
             format!("slate {new} is ready"),
-            format!("You have {this} open. The new one is there the next time you open slate."),
+            match running {
+                0 => format!("You have {this} open. Restarting closes every column."),
+                1 => "Restarting stops what is running in 1 column.".into(),
+                _ => format!("Restarting stops what is running in {running} columns."),
+            },
         ),
         Outcome::NotReleased => (
             "This slate doesn’t update itself".into(),

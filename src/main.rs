@@ -128,7 +128,7 @@ impl ApplicationHandler<PaneEvent> for App {
             match State::new(event_loop, self.proxy.clone()) {
                 Ok(state) => {
                     self.state = Some(state);
-                    menu::add_update_check();
+                    menu::add_update_check(self.proxy.clone());
                     notify::start(self.proxy.clone());
                 }
                 Err(error) => {
@@ -273,6 +273,8 @@ struct State {
     badge: usize,
     /// Where slate listens for the `slate` command.
     socket: Option<PathBuf>,
+    /// Since when it is checking for updates, if the user asked for that.
+    checking: Option<Instant>,
     /// Who waits for a pane to be done.
     waiters: Vec<(PaneId, cli::Answer)>,
     /// Panes there is a notification for.
@@ -311,6 +313,7 @@ impl State {
             renderer: Renderer::new(window.clone())?,
             window,
             socket: cli::listen(proxy.clone()),
+            checking: None,
             waiters: Vec::new(),
             proxy,
             clipboard: Clipboard::new()?,
@@ -804,11 +807,7 @@ impl State {
 
     /// Columns there are for the clock, which gets shorter when space is short, and then goes.
     fn clock_columns(&self) -> usize {
-        let left = match self.button() {
-            Some((button, _)) => button.x + button.w + self.points(theme::HEADER_MARGIN),
-            None => self.points(theme::LIGHTS_WIDTH),
-        };
-        let bar = self.window.inner_size().width as f32 - left;
+        let bar = self.window.inner_size().width as f32 - self.free_from();
         words::columns()
             .into_iter()
             .find(|columns| self.clock_width(*columns) <= bar)
@@ -889,6 +888,32 @@ impl State {
         ];
         self.renderer
             .small_label(&text, place, theme::BACKGROUND, 1.0);
+    }
+
+    /// Where the top bar is free, to the right of the traffic lights and the button.
+    fn free_from(&self) -> f32 {
+        match self.button() {
+            Some((button, _)) => button.x + button.w + self.points(theme::HEADER_MARGIN),
+            None => self.points(theme::LIGHTS_WIDTH),
+        }
+    }
+
+    /// Say that it is checking for updates, as long as it is and there is room. Returns when the
+    /// next frame is due.
+    fn draw_checking(&mut self) -> Option<Instant> {
+        let start = self.checking?;
+        let text = "checking for updates…";
+        let left = self.free_from();
+        let width = text.width() as f32 * self.renderer.text.small_width;
+        let clock = self.clock_width(self.clock_columns());
+        if left + width + clock < self.window.inner_size().width as f32 {
+            let time = start.elapsed().as_secs_f32() / theme::PULSE.as_secs_f32();
+            let glow = 0.5 + 0.5 * (time * std::f32::consts::TAU).cos();
+            let place = [left, self.top_bar_text()];
+            self.renderer
+                .small_label(text, place, theme::INFO, 0.3 + 0.7 * glow);
+        }
+        Some(Instant::now() + theme::PULSE_STEP)
     }
 
     fn draw_clock(&mut self) {
@@ -1073,7 +1098,41 @@ impl State {
         }
     }
 
+    fn updating(&mut self, step: update::Step) {
+        match step {
+            update::Step::Asked if self.checking.is_none() => {
+                self.checking = Some(Instant::now());
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let start = Instant::now();
+                    let event = Happened::Updating(update::Step::Checked(update::check()));
+                    std::thread::sleep(theme::CHECKING.saturating_sub(start.elapsed()));
+                    // Only fails once the app is exiting.
+                    let _ = proxy.send_event(PaneEvent { pane: 0, event });
+                });
+            }
+            update::Step::Asked => {}
+            update::Step::Checked(outcome) => {
+                self.checking = None;
+                let running = self.panes.values().filter(|pane| pane.in_use()).count();
+                menu::show(&outcome, running, self.proxy.clone());
+            }
+            update::Step::Restart => match update::reopen() {
+                Ok(()) => menu::quit(),
+                Err(error) => {
+                    let outcome = update::Outcome::Failed(error.to_string());
+                    menu::show(&outcome, 0, self.proxy.clone());
+                }
+            },
+        }
+        self.window.request_redraw();
+    }
+
     fn pane_event(&mut self, PaneEvent { pane: id, event }: PaneEvent) {
+        let event = match event {
+            Happened::Updating(step) => return self.updating(step),
+            event => event,
+        };
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
@@ -1088,6 +1147,7 @@ impl State {
                 self.asked(id, request);
                 return;
             }
+            Happened::Updating(_) => return,
             Happened::Called => {
                 self.set_focus(id);
                 return;
@@ -1281,8 +1341,10 @@ impl State {
         // What falls from the time passes behind the overview.
         self.draw_clock();
         self.draw_button();
+        let checking = self.draw_checking();
         let pulse = self.draw_overview();
-        if let Some(next) = self.clock.next_frame().into_iter().chain(pulse).min() {
+        let next = self.clock.next_frame().into_iter();
+        if let Some(next) = next.chain(checking).chain(pulse).min() {
             self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
         }
         self.window.pre_present_notify();

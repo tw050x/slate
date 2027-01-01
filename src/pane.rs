@@ -26,6 +26,7 @@ use crate::layout::PaneId;
 use crate::shell;
 use crate::status::{self, Listening, Records};
 use crate::theme;
+use crate::update;
 use crate::view::View;
 
 /// Something that happened to a pane, delivered to the main thread.
@@ -45,6 +46,8 @@ pub enum Happened {
     Called,
     /// Something in it ran the `slate` command.
     Asked(cli::Request),
+    /// Not to a pane: the user is checking for updates.
+    Updating(update::Step),
 }
 
 #[derive(Clone)]
@@ -282,6 +285,12 @@ impl Pane {
             Program::Interactive
         };
         self.activity.update(Instant::now(), program, watched)
+    }
+
+    /// Whether something runs in it, other than the shell at its prompt.
+    pub fn in_use(&self) -> bool {
+        let view = View::new(&self.term.lock(), &self.view);
+        view.field_row().is_none()
     }
 
     pub fn has_agent(&self) -> bool {

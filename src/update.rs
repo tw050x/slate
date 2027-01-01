@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -36,6 +37,16 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// What happens when the user checks for updates.
+#[derive(Debug)]
+pub enum Step {
+    /// They asked for a check.
+    Asked,
+    Checked(Outcome),
+    /// They want the new version now.
+    Restart,
+}
+
 /// Look for updates in the background. Builds that aren't from a release are left alone.
 pub fn start() {
     let Some(app) = env::current_exe().ok().and_then(|exe| bundle(&exe)) else {
@@ -59,6 +70,24 @@ pub fn check() -> Outcome {
         Some(app) => check_app(&app, env!("CARGO_PKG_VERSION")),
         None => Outcome::NotReleased,
     }
+}
+
+/// Open the app again once this process is gone, which is up to the caller.
+pub fn reopen() -> io::Result<()> {
+    let app = env::current_exe()?;
+    let app = bundle(&app).ok_or(io::ErrorKind::NotFound)?;
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "while kill -0 $1; do sleep 0.1; done 2>/dev/null; open \"$2\"",
+            "sh",
+        ])
+        .arg(std::process::id().to_string())
+        .arg(app)
+        // So that it isn't stopped along with this one.
+        .process_group(0)
+        .spawn()?;
+    Ok(())
 }
 
 /// `running` is the version that is open, which may be older than the one on disk.

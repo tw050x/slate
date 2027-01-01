@@ -419,8 +419,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.4",
- "block2 0.6.2",
- "libc",
  "objc2 0.6.5",
 ]
 
@@ -1886,14 +1884,13 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slate"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "alacritty_terminal",
  "arboard",
  "block2 0.6.2",
  "bytemuck",
  "cosmic-text",
- "dispatch2",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

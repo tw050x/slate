@@ -41,6 +41,8 @@ pub const LIGHTS_WIDTH: f32 = 80.0;
 pub const BUTTON: f32 = 18.0;
 pub const BUTTON_RADIUS: f32 = 5.0;
 pub const BUTTON_PADDING: f32 = 7.0;
+/// How long the top bar says that it is checking for updates at least, so that it can be seen.
+pub const CHECKING: Duration = Duration::from_millis(1200);
 /// The row below the top bar that shows the whole strip, in points.
 pub const OVERVIEW_ROW: f32 = 12.0;
 /// Space between panes in the overview, in points.
