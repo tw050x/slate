@@ -2,8 +2,8 @@
 //!
 //! Commands such as a build work until the prompt returns. Agents never return to it between
 //! tasks, but they keep redrawing while they work and go quiet when they are done or have a
-//! question, so for programs that read keys themselves, output is what counts. Claude says which
-//! it is, which is better still.
+//! question, so for programs that read keys themselves, output is what counts. Some say which it
+//! is (`src/status.rs`), which is better still.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -16,12 +16,16 @@ const QUIET: Duration = Duration::from_millis(1500);
 const ANSWER: Duration = Duration::from_millis(300);
 /// How often to ask an agent that reports being at work whether it still is.
 const ASK: Duration = Duration::from_secs(1);
+/// How long something has to last before it is worth a notification.
+const SETTLED: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Status {
     #[default]
     Idle,
     Working,
+    /// Can't go on without the user.
+    Waiting,
     /// Stopped working, and hasn't been looked at since.
     Finished,
 }
@@ -34,8 +38,19 @@ pub enum Program {
     Command,
     /// Reads every key itself: an agent, an editor, or something asking for a password.
     Interactive,
-    /// An agent that says whether it is working.
-    Reports { working: bool },
+    /// Says what it is doing.
+    Reports(Said),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Said {
+    Idle,
+    Working,
+    Waiting,
+    /// Not working, which is news if it was.
+    Stopped,
+    Done,
+    Failed,
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +64,10 @@ pub struct Activity {
     input: Cell<Option<Instant>>,
     /// When to ask an agent again.
     ask: Option<Instant>,
+    /// When the status last changed.
+    since: Option<Instant>,
+    /// Whether that is still to be told to a user who is elsewhere.
+    news: bool,
 }
 
 impl Activity {
@@ -72,31 +91,64 @@ impl Activity {
         if program != Program::Command {
             self.command = None;
         }
-        self.ask = (program == Program::Reports { working: true }).then(|| now + ASK);
-        if matches!(program, Program::Prompt | Program::Reports { .. })
+        self.ask = (program == Program::Reports(Said::Working)).then(|| now + ASK);
+        if matches!(program, Program::Prompt | Program::Reports(_))
             || self.output.is_some_and(|(_, last)| now - last >= QUIET)
         {
             self.output = None;
         }
         let working = match program {
-            Program::Prompt => false,
-            Program::Reports { working } => working,
+            Program::Prompt | Program::Reports(_) => false,
             Program::Command => now - *self.command.get_or_insert(now) >= SHORTEST,
             Program::Interactive => self
                 .output
                 .is_some_and(|(first, last)| last - first >= SHORTEST),
         };
-        let status = match self.status {
-            _ if working => Status::Working,
-            _ if watched => Status::Idle,
-            Status::Working => Status::Finished,
-            status => status,
+        let said = match program {
+            Program::Reports(said) => said,
+            _ if working => Said::Working,
+            _ => Said::Stopped,
         };
-        std::mem::replace(&mut self.status, status) != status
+        let status = match (said, self.status) {
+            (Said::Working, _) => Status::Working,
+            (Said::Waiting, _) => Status::Waiting,
+            (Said::Idle, _) => Status::Idle,
+            _ if watched => Status::Idle,
+            (Said::Failed, _) => Status::Waiting,
+            (Said::Done, _) | (_, Status::Working | Status::Waiting) => Status::Finished,
+            (Said::Stopped, status) => status,
+        };
+        let changed = status != self.status;
+        if changed {
+            self.status = status;
+            self.since = Some(now);
+            // Without being told, what is taken for the end may only be a pause.
+            self.news = matches!(program, Program::Reports(_))
+                && matches!(status, Status::Waiting | Status::Finished);
+        }
+        changed
+    }
+
+    /// When it started to need the user, if it does.
+    pub fn waiting_since(&self) -> Option<Instant> {
+        self.since.filter(|_| self.status == Status::Waiting)
+    }
+
+    /// Whether the user should be told that it needs them or is done. Only once for each time, and
+    /// never for what happens while they are `here`.
+    pub fn take_news(&mut self, now: Instant, here: bool) -> bool {
+        self.news &= !here;
+        let settled = self.since.is_some_and(|since| now - since >= SETTLED);
+        let news = self.news && settled;
+        self.news &= !settled;
+        news
     }
 
     /// When the status may change without anything else happening.
     pub fn next(&self) -> Option<Instant> {
+        if self.news {
+            return self.since.map(|since| since + SETTLED);
+        }
         if self.ask.is_some() {
             return self.ask;
         }
@@ -160,18 +212,58 @@ mod tests {
     #[test]
     fn an_agent_that_reports_is_believed() {
         let (mut activity, t) = (Activity::default(), Instant::now());
-        activity.update(t, Reports { working: true }, false);
+        activity.update(t, Reports(Said::Working), false);
         assert_eq!(activity.status, Status::Working);
         assert_eq!(activity.next(), Some(after(t, 1000)));
         // However long it is silent.
-        activity.update(after(t, 60_000), Reports { working: true }, false);
+        activity.update(after(t, 60_000), Reports(Said::Working), false);
         assert_eq!(activity.status, Status::Working);
         // And however much it prints.
         activity.output(after(t, 61_000));
         activity.output(after(t, 62_000));
-        activity.update(after(t, 62_000), Reports { working: false }, false);
+        activity.update(after(t, 62_000), Reports(Said::Stopped), false);
         assert_eq!(activity.status, Status::Finished);
+        assert!(activity.take_news(after(t, 63_000), false));
         assert_eq!(activity.next(), None);
+    }
+
+    #[test]
+    fn an_agent_can_need_the_user() {
+        let (mut activity, t) = (Activity::default(), Instant::now());
+        // Still so while being looked at, unlike something that is done.
+        for watched in [false, true] {
+            activity.update(t, Reports(Said::Waiting), watched);
+            assert_eq!(activity.status, Status::Waiting);
+            assert_eq!(activity.waiting_since(), Some(t));
+        }
+        activity.update(after(t, 10), Reports(Said::Done), false);
+        assert_eq!(activity.status, Status::Finished);
+        assert_eq!(activity.waiting_since(), None);
+        // Interrupted by the user, so there is nothing to tell.
+        activity.update(after(t, 20), Reports(Said::Idle), false);
+        assert_eq!(activity.status, Status::Idle);
+        activity.update(after(t, 30), Reports(Said::Failed), false);
+        assert_eq!(activity.status, Status::Waiting);
+        activity.update(after(t, 40), Reports(Said::Failed), true);
+        assert_eq!(activity.status, Status::Idle);
+    }
+
+    #[test]
+    fn news_is_told_once_to_someone_elsewhere() {
+        let (mut activity, t) = (Activity::default(), Instant::now());
+        activity.update(t, Reports(Said::Waiting), false);
+        assert_eq!(activity.next(), Some(after(t, 1000)));
+        assert!(!activity.take_news(after(t, 999), false));
+        assert!(activity.take_news(after(t, 1000), false));
+        assert!(!activity.take_news(after(t, 2000), false));
+        // Not when they were here for it, even if they leave.
+        activity.update(after(t, 3000), Reports(Said::Done), false);
+        assert!(!activity.take_news(after(t, 3000), true));
+        assert!(!activity.take_news(after(t, 9000), false));
+        // Nor when it was over at once.
+        activity.update(after(t, 10_000), Reports(Said::Waiting), false);
+        activity.update(after(t, 10_200), Reports(Said::Working), false);
+        assert!(!activity.take_news(after(t, 12_000), false));
     }
 
     #[test]

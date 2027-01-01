@@ -6,17 +6,19 @@ mod info;
 mod input;
 mod layout;
 mod menu;
+mod notify;
 mod pane;
 mod rain;
 mod render;
 mod shell;
+mod status;
 mod text;
 mod theme;
 mod update;
 mod view;
 mod words;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
@@ -44,7 +46,7 @@ use activity::Status;
 use clock::Clock;
 use info::Info;
 use layout::{Arrangement, Frame, Overview, PaneId, Rect, Resize, Strip};
-use pane::{GridSize, Pane, PaneEvent};
+use pane::{GridSize, Happened, Pane, PaneEvent};
 use rain::Shown;
 use render::{PaneView, Renderer};
 use view::{INDENT, View};
@@ -77,6 +79,17 @@ fn app_name() -> String {
     name.map_or("slate".into(), |name| name.to_string_lossy().into_owned())
 }
 
+/// Whether macOS moves the window when its top bar is dragged. While it does, it keeps clicks there
+/// to itself.
+fn set_movable(movable: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let app = MainThreadMarker::new().map(NSApplication::sharedApplication);
+    if let Some(window) = app.and_then(|app| app.windows().firstObject()) {
+        window.setMovable(movable);
+    }
+}
+
 /// By default macOS shows an accent picker when a key is held down, instead of repeating it.
 fn repeat_held_keys() {
     use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults, ns_string};
@@ -100,6 +113,7 @@ impl ApplicationHandler<PaneEvent> for App {
                 Ok(state) => {
                     self.state = Some(state);
                     menu::add_update_check();
+                    notify::start(self.proxy.clone());
                 }
                 Err(error) => {
                     self.error = Some(error);
@@ -233,10 +247,16 @@ struct State {
     modifiers: ModifiersState,
     mouse: Mouse,
     cursor: CursorIcon,
+    /// Whether macOS has been told that the mouse is over the button.
+    button_ready: bool,
     /// When to next look up folders and branches.
     info_due: Option<Instant>,
     /// When a pane may next stop or start working without any output to tell.
     activity_due: Option<Instant>,
+    /// How many panes need the user, as far as the Dock icon shows.
+    badge: usize,
+    /// Panes there is a notification for.
+    notified: HashSet<PaneId>,
     /// What working panes pulse in time with.
     opened: Instant,
     /// Whether the window is entirely covered.
@@ -286,8 +306,11 @@ impl State {
             modifiers: ModifiersState::empty(),
             mouse: Mouse::default(),
             cursor: CursorIcon::Text,
+            button_ready: false,
             info_due: None,
             activity_due: None,
+            badge: 0,
+            notified: HashSet::new(),
             opened: Instant::now(),
             covered: false,
             redraw_due: None,
@@ -559,6 +582,9 @@ impl State {
             self.mouse.drag = None;
         }
         self.mouse.resize = None;
+        if self.notified.remove(&id) {
+            notify::forget(id);
+        }
         let Some(next) = self.strip.remove(id) else {
             // That was the last pane, so slate is about to quit.
             return;
@@ -568,9 +594,9 @@ impl State {
         if id == self.focus {
             self.focus = next;
             self.report_focus(true);
-            self.update_activity();
             self.reveal(next);
         }
+        self.update_activity();
     }
 
     /// Go to a pane, bringing it into view. Returns whether the strip has to move for that.
@@ -604,6 +630,30 @@ impl State {
         }
     }
 
+    /// Every pane that can't go on without the user, the one that has been for longest first.
+    fn waiting(&self) -> Vec<PaneId> {
+        let since = |(id, pane): (&PaneId, &Pane)| Some((pane.activity.waiting_since()?, *id));
+        let mut waiting: Vec<_> = self.panes.iter().filter_map(since).collect();
+        waiting.sort();
+        waiting.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// How many of those the user isn't already looking at.
+    fn waiting_elsewhere(&self) -> usize {
+        let here = |id: PaneId| id == self.focus && self.window.has_focus() && self.visible(id);
+        self.waiting().into_iter().filter(|id| !here(*id)).count()
+    }
+
+    /// Go to the pane that has needed the user for longest, or from there to the next.
+    fn go_to_waiting(&mut self) {
+        let waiting = self.waiting();
+        let here = waiting.iter().position(|id| *id == self.focus);
+        let next = here.map_or(0, |index| (index + 1) % waiting.len());
+        if let Some(id) = waiting.get(next) {
+            self.set_focus(*id);
+        }
+    }
+
     fn focused_index(&self) -> usize {
         self.strip.index(self.focus).unwrap_or(0)
     }
@@ -612,7 +662,11 @@ impl State {
 
     /// Columns there are for the clock, which gets shorter when space is short, and then goes.
     fn clock_columns(&self) -> usize {
-        let bar = self.window.inner_size().width as f32 - self.points(theme::LIGHTS_WIDTH);
+        let left = match self.button() {
+            Some((button, _)) => button.x + button.w + self.points(theme::HEADER_MARGIN),
+            None => self.points(theme::LIGHTS_WIDTH),
+        };
+        let bar = self.window.inner_size().width as f32 - left;
         words::columns()
             .into_iter()
             .find(|columns| self.clock_width(*columns) <= bar)
@@ -637,6 +691,62 @@ impl State {
     /// same baseline. Capitals are about 0.7 of the font size tall.
     fn small_text_drop(&self) -> f32 {
         self.points(0.7 * (theme::FONT_SIZE - theme::SMALL_FONT_SIZE) / 2.0)
+    }
+
+    /// The button that goes to the next pane that needs the user, and what it says. Only there when
+    /// one does.
+    fn button(&self) -> Option<(Rect, String)> {
+        let count = self.waiting_elsewhere();
+        if count == 0 {
+            return None;
+        }
+        let text = format!("→ {count}");
+        let height = self.points(theme::BUTTON);
+        let button = Rect {
+            x: self.points(theme::LIGHTS_WIDTH),
+            y: ((self.points(theme::TOP_BAR) - height) / 2.0).round(),
+            w: text.width() as f32 * self.renderer.text.small_width
+                + 2.0 * self.points(theme::BUTTON_PADDING),
+            h: height,
+        };
+        Some((button, text))
+    }
+
+    fn over_button(&self) -> bool {
+        let Mouse { x, y, inside, .. } = self.mouse;
+        inside
+            && self
+                .button()
+                .is_some_and(|(button, _)| button.contains(x, y))
+    }
+
+    fn draw_button(&mut self) {
+        // Every change to either of them is drawn.
+        let over = self.over_button();
+        if over != self.button_ready {
+            self.button_ready = over;
+            set_movable(!over);
+        }
+        let Some((button, text)) = self.button() else {
+            return;
+        };
+        let color = if over {
+            theme::blend(
+                theme::WAITING,
+                theme::FOREGROUND,
+                2.0 * theme::OVERVIEW_HOVER,
+            )
+        } else {
+            theme::WAITING
+        };
+        let radius = self.points(theme::BUTTON_RADIUS);
+        self.renderer.card(button, radius, color);
+        let place = [
+            button.x + self.points(theme::BUTTON_PADDING),
+            self.top_bar_text(),
+        ];
+        self.renderer
+            .small_label(&text, place, theme::BACKGROUND, 1.0);
     }
 
     fn draw_clock(&mut self) {
@@ -707,13 +817,14 @@ impl State {
             } else {
                 theme::IDLE
             };
+            let strength = if focused { theme::FOCUSED_GLOW } else { 1.0 };
             let color = match pane.activity.status {
                 Status::Idle => idle,
                 Status::Finished => theme::FINISHED,
+                Status::Waiting => theme::blend(idle, theme::WAITING, strength),
                 Status::Working => {
                     pulsing = true;
                     let color = pane.info.agent.map_or(theme::WORKING, |agent| agent.color);
-                    let strength = if focused { theme::FOCUSED_GLOW } else { 1.0 };
                     theme::blend(idle, color, (0.25 + 0.75 * glow) * strength)
                 }
             };
@@ -824,6 +935,18 @@ impl State {
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
+        let event = match event {
+            Happened::Terminal(event) => event,
+            Happened::Said(message) => {
+                pane.told(message);
+                self.update_activity();
+                return;
+            }
+            Happened::Called => {
+                self.set_focus(id);
+                return;
+            }
+        };
         match event {
             Event::Wakeup => {
                 pane.activity.output(Instant::now());
@@ -867,13 +990,31 @@ impl State {
         changed
     }
 
-    /// Work out again which panes are working, and when to next do so.
+    /// Work out again what panes are doing, and when to next do so.
     fn update_activity(&mut self) {
         let window_focused = self.window.has_focus();
         for (id, pane) in &mut self.panes {
             if pane.update_activity(window_focused && *id == self.focus) {
                 self.window.request_redraw();
+                if self.notified.remove(id) {
+                    notify::forget(*id);
+                }
             }
+            if pane.activity.take_news(Instant::now(), window_focused) {
+                let who = pane.info.agent.map_or("a command", |agent| agent.command);
+                let what = match pane.activity.status {
+                    Status::Waiting => "needs you",
+                    _ => "is done",
+                };
+                notify::tell(*id, format!("{who} {what}"), pane.info.folder.clone());
+                self.notified.insert(*id);
+            }
+        }
+        let badge = self.waiting_elsewhere();
+        if badge != self.badge {
+            self.badge = badge;
+            notify::badge(badge);
+            self.window.request_redraw();
         }
         let next = self.panes.values().filter_map(|pane| pane.activity.next());
         self.activity_due = next.min();
@@ -902,6 +1043,9 @@ impl State {
                 self.report_focus(focused);
                 self.update_info();
                 self.update_activity();
+                if focused {
+                    self.notified.drain().for_each(notify::forget);
+                }
                 self.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -988,6 +1132,7 @@ impl State {
         self.renderer.fill(header, theme::BACKGROUND);
         // What falls from the time passes behind the overview.
         self.draw_clock();
+        self.draw_button();
         let pulse = self.draw_overview();
         if let Some(next) = self.clock.next_frame().into_iter().chain(pulse).min() {
             self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
@@ -1083,6 +1228,7 @@ impl State {
         };
         match (self.modifiers, letter.as_str(), key) {
             (CMD, "d", _) => self.open(),
+            (CMD, "j", _) => self.go_to_waiting(),
             (CMD, "w", _) => self.close(self.focus()),
             (CMD_SHIFT, "[" | "{", _) => {
                 self.go_to((self.focused_index() + self.strip.len() - 1) % self.strip.len());
@@ -1175,7 +1321,9 @@ impl State {
     fn mouse_pressed(&mut self, button: MouseButton) {
         let (x, y) = (self.mouse.x, self.mouse.y);
         if y < self.points(theme::TOP_BAR) {
-            if button == MouseButton::Left {
+            if button == MouseButton::Left && self.over_button() {
+                self.go_to_waiting();
+            } else if button == MouseButton::Left {
                 let _ = self.window.drag_window();
             }
             return;
@@ -1273,10 +1421,10 @@ impl State {
     }
 
     fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
-        let hovered = self.hovered();
+        let hovered = (self.hovered(), self.over_button());
         self.mouse.inside = true;
         (self.mouse.x, self.mouse.y) = (position.x as f32, position.y as f32);
-        if self.hovered() != hovered {
+        if (self.hovered(), self.over_button()) != hovered {
             self.window.request_redraw();
         }
 

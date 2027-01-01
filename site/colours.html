@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>slate: colours</title>
+  <meta name="description" content="What the colours along the top mean.">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="colours.css">
+</head>
+<body>
+  <main>
+    <h1>
+      <a href="./" aria-label="slate">
+        <svg viewBox="18 32 62 36" aria-hidden="true">
+          <path d="M22 50H50M38 36.5L51.5 50L38 63.5" fill="none" stroke="#dfe2e6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="62" y="34" width="16" height="32" rx="2.5" fill="#4ade80"/>
+        </svg>
+      </a>
+    </h1>
+
+    <div class="window legend">
+      <div class="bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b class="jump">→ 1</b></div>
+      <section>
+        <i class="idle"></i>
+        <h2>resting</h2>
+        <p aria-hidden="true">→ <span class="cursor"></span></p>
+      </section>
+      <section>
+        <i class="works"></i>
+        <h2>working</h2>
+        <p aria-hidden="true"><span class="spin"></span></p>
+      </section>
+      <section>
+        <i class="waits"></i>
+        <h2>needs you</h2>
+        <p aria-hidden="true">delete it?<br><span class="blue">❯ yes</span><br>  no</p>
+      </section>
+      <section>
+        <i class="done"></i>
+        <h2>done</h2>
+        <p aria-hidden="true"><span class="green">✓</span> 41 passed</p>
+      </section>
+    </div>
+
+    <ul class="agents" aria-label="The colour each glows in while it works">
+      <li style="--c:#60a5fa">a command</li>
+      <li style="--c:#d97757">claude</li>
+      <li style="--c:#dfe2e6">codex</li>
+      <li style="--c:#c084fc">copilot</li>
+      <li style="--c:#fab283">opencode</li>
+      <li style="--c:#7baaf7">gemini</li>
+    </ul>
+
+    <p class="keys"><kbd>⌘</kbd><kbd>J</kbd> or <b class="jump">→ 1</b> <span>go to what needs you</span></p>
+  </main>
+  <footer>
+    <a href="./">back</a>
+  </footer>
+</body>
+</html>

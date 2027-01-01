@@ -41,6 +41,7 @@ Many agent? Put rock next to rock. Row of rock get long. Longer than cave? Is fi
 | `⌥⌘←` and `⌥⌘→` | go to next rock over |
 | `⇧⌘[` and `⇧⌘]` | same, but at end go round |
 | `⌘1` to `⌘8` | go to that rock. `⌘9` go to last rock |
+| `⌘J` | go to agent that need you. Poke yellow thing on top, same |
 | `⌘W` | throw rock away |
 | two finger, sideways | walk along row |
 | line between rock | grab, pull. One rock fat, other rock thin |
@@ -49,7 +50,8 @@ Many agent? Put rock next to rock. Row of rock get long. Longer than cave? Is fi
 Line on top is all rock, but small. Poke line, go to rock. Poke two time, rock get BIG. Poke two time more, rock small again.
 
 - Line glow: agent work. You sit.
-- Line green: agent done. Or agent have question. You go look.
+- Line yellow: agent stuck. Agent need you. You go now.
+- Line green: agent done. You go look.
 - Line gray: nothing happen. Peaceful.
 
 Rock know seventeen agent. Me can count to many.

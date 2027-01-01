@@ -36,6 +36,11 @@ pub const TOP_BAR: f32 = 32.0;
 pub const HEADER_MARGIN: f32 = 9.0;
 /// Left end of the top bar, where the traffic lights are, in points.
 pub const LIGHTS_WIDTH: f32 = 80.0;
+/// The button beside them that goes to the next pane that needs you: its height, its corner radius
+/// and the space on each side of its text, in points.
+pub const BUTTON: f32 = 18.0;
+pub const BUTTON_RADIUS: f32 = 5.0;
+pub const BUTTON_PADDING: f32 = 7.0;
 /// The row below the top bar that shows the whole strip, in points.
 pub const OVERVIEW_ROW: f32 = 12.0;
 /// Space between panes in the overview, in points.
@@ -106,6 +111,8 @@ pub const IDLE: Rgb = rgb(0x282c31);
 pub const IDLE_FOCUSED: Rgb = rgb(0x3a4047);
 /// Panes whose work has finished since they were last looked at.
 pub const FINISHED: Rgb = ANSI[2];
+/// Panes that can't go on without you, and the button that goes to them.
+pub const WAITING: Rgb = ANSI[3];
 /// Panes that are working, when it isn't an agent with a colour of its own.
 pub const WORKING: Rgb = ANSI[4];
 /// Letters of the time while they are changing.
@@ -120,7 +127,7 @@ pub const RAIN_FRAME: Duration = Duration::from_millis(33);
 /// right.
 pub const ERROR_EVERY: Range<Duration> = Duration::from_secs(20)..Duration::from_secs(60);
 pub const ERROR_HOLD: Duration = Duration::from_millis(2400);
-/// How strongly the focused pane glows while it works, next to 1 for the others. You are already
+/// How strongly the focused pane glows while it works or waits, next to 1 for the others. You are already
 /// looking at it.
 pub const FOCUSED_GLOW: f32 = 0.45;
 

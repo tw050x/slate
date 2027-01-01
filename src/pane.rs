@@ -18,19 +18,30 @@ use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::tty::{self, Options};
 use winit::event_loop::EventLoopProxy;
 
-use crate::activity::{Activity, Program};
+use crate::activity::{Activity, Program, Said};
 use crate::agents;
 use crate::info::Info;
 use crate::layout::PaneId;
 use crate::shell;
+use crate::status::{self, Listening, Records};
 use crate::theme;
 use crate::view::View;
 
-/// An event from a pane's terminal, delivered to the main thread.
+/// Something that happened to a pane, delivered to the main thread.
 #[derive(Debug)]
 pub struct PaneEvent {
     pub pane: PaneId,
-    pub event: Event,
+    pub event: Happened,
+}
+
+#[derive(Debug)]
+pub enum Happened {
+    /// To its terminal.
+    Terminal(Event),
+    /// Its program said something about itself.
+    Said(status::Message),
+    /// The user clicked its notification.
+    Called,
 }
 
 #[derive(Clone)]
@@ -39,11 +50,17 @@ pub struct Listener {
     proxy: EventLoopProxy<PaneEvent>,
 }
 
-impl EventListener for Listener {
-    fn send_event(&self, event: Event) {
+impl Listener {
+    fn send(&self, event: Happened) {
         let pane = self.pane;
         // Only fails once the app is exiting.
         let _ = self.proxy.send_event(PaneEvent { pane, event });
+    }
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        self.send(Happened::Terminal(event));
     }
 }
 
@@ -92,6 +109,8 @@ pub struct Pane {
     /// When the input field went away, until that is shown.
     pub submitted: Option<Instant>,
     pub activity: Activity,
+    /// What the program says about itself.
+    records: Records,
     /// Whether it is laid out without the info row.
     pub bare: bool,
 }
@@ -129,6 +148,8 @@ impl Pane {
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
         let pty = tty::new(&options, size.into(), id)?;
         let pty_handle = pty.file().try_clone()?;
+        let teller = listener.clone();
+        let pty = Listening::new(pty, move |message| teller.send(Happened::Said(message)))?;
         let io = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let sender = io.channel();
         io.spawn();
@@ -143,6 +164,7 @@ impl Pane {
             info: Info::default(),
             submitted: None,
             activity: Activity::default(),
+            records: Records::default(),
             bare: false,
         })
     }
@@ -194,15 +216,29 @@ impl Pane {
         changed
     }
 
-    /// Work out again whether the program is working. Returns whether that changed.
+    /// The program said something about itself.
+    pub fn told(&mut self, message: status::Message) {
+        if message == status::Message::Query {
+            self.write(status::SUPPORTED.as_bytes());
+        }
+        self.records.apply(message);
+    }
+
+    /// Work out again what the program is doing. Returns whether that changed.
     pub fn update_activity(&mut self, watched: bool) -> bool {
         let at_prompt = View::new(&self.term.lock(), &self.view)
             .field_row()
             .is_some();
-        let program = if at_prompt {
+        if at_prompt {
+            self.records.ended();
+        }
+        let program = if let Some(said) = self.said() {
+            if watched {
+                self.records.seen();
+            }
+            Program::Reports(said)
+        } else if at_prompt {
             Program::Prompt
-        } else if let Some(working) = self.agent_working() {
-            Program::Reports { working }
         } else if self.reads_lines() {
             Program::Command
         } else {
@@ -215,11 +251,20 @@ impl Pane {
         self.info.agent.is_some()
     }
 
-    /// What the agent itself says, if it does.
-    fn agent_working(&self) -> Option<bool> {
+    /// What the program itself says, if it does.
+    fn said(&self) -> Option<Said> {
+        if let Some(state) = self.records.state() {
+            return Some(match state {
+                status::State::Idle => Said::Idle,
+                status::State::Working => Said::Working,
+                status::State::Blocked => Said::Waiting,
+                status::State::Done => Said::Done,
+                status::State::Error => Said::Failed,
+            });
+        }
         // SAFETY: the descriptor is open.
         let pid = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
-        agents::working(self.info.agent?, pid)
+        agents::says(self.info.agent?, pid)
     }
 
     /// Whether the terminal handles typing for the program: letters show up, and arrive with enter.

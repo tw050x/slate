@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::ptr::null_mut;
 
+use crate::activity::Said;
 use crate::theme::{AGENTS, Agent};
 
 /// The agent that a process is, if it is one.
@@ -28,15 +29,19 @@ fn find(name: &str, arguments: &[String]) -> Option<&'static Agent> {
     })
 }
 
-/// Whether an agent says it is working. Only Claude does, in a small file for each session. That
-/// isn't a documented feature, so this has to cope with it changing or going away.
-pub fn working(agent: &Agent, pid: libc::pid_t) -> Option<bool> {
+/// What an agent that doesn't tell the terminal says elsewhere. Claude keeps a small file for each
+/// session. That isn't a documented feature, so this has to cope with it changing or going away.
+pub fn says(agent: &Agent, pid: libc::pid_t) -> Option<Said> {
     if agent.command != "claude" {
         return None;
     }
     let home = std::env::var_os("HOME")?;
     let file = Path::new(&home).join(format!(".claude/sessions/{pid}.json"));
-    Some(status(&std::fs::read_to_string(file).ok()?)? == "busy")
+    Some(match status(&std::fs::read_to_string(file).ok()?)? {
+        "busy" => Said::Working,
+        "waiting" => Said::Waiting,
+        _ => Said::Stopped,
+    })
 }
 
 /// The status in a session file. Quotes within other values are escaped, so they can't be mistaken
