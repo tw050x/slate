@@ -89,6 +89,10 @@ pub fn clock() -> (String, Duration) {
     (text, left)
 }
 
+/// Columns of the longest time in words, with and without which side of it we are on.
+pub const CLOCK_COLUMNS: usize = 33;
+pub const PLAIN_CLOCK_COLUMNS: usize = 23;
+
 const JUST_PAST: &str = "just past ";
 const NEARLY: &str = "nearly ";
 
@@ -301,6 +305,15 @@ mod tests {
         assert_eq!(in_words(13, 56), "just past five to two");
         assert_eq!(in_words(13, 58), "nearly two o’clock");
         assert_eq!(in_words(23, 59), "nearly twelve o’clock");
+    }
+
+    #[test]
+    fn longest_time_in_words() {
+        let times = || (0..24 * 60).map(|minute| in_words(minute / 60, minute % 60));
+        let columns = |clock: &str| clock.chars().count();
+        assert_eq!(times().map(|t| columns(&t)).max(), Some(CLOCK_COLUMNS));
+        let plain = times().map(|t| columns(plain_clock(&t))).max();
+        assert_eq!(plain, Some(PLAIN_CLOCK_COLUMNS));
     }
 
     #[test]

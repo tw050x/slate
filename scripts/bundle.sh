@@ -1,29 +1,36 @@
 #!/bin/sh
-# Build slate.app and zip it, as target/slate.app and target/slate-mac-<arch>.zip.
+# Build slate as an app in target/, and zip it as target/slate-mac-<arch>.zip.
 #
 # SIGN_IDENTITY signs it with that certificate from the keychain, ready for Apple to notarise.
-# Without it the app runs on this Mac but isn't notarised, and never updates itself.
+# Without it the app is "slate development", which macOS keeps apart from an installed slate. It
+# runs on this Mac but isn't notarised, and never updates itself.
 set -eu
 cd "$(dirname "$0")/.."
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-app=target/slate.app
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  name=slate id=com.tw050x.slate
+else
+  name="slate development" id=com.tw050x.slate.development
+fi
+app=target/$name.app
 zip=target/slate-mac-$(uname -m).zip
 
 cargo build --release --locked
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/slate "$app/Contents/MacOS/slate"
+cp target/release/slate "$app/Contents/MacOS/$name"
 cp assets/icon.icns "$app/Contents/Resources/icon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleExecutable</key><string>slate</string>
+  <key>CFBundleExecutable</key><string>$name</string>
   <key>CFBundleIconFile</key><string>icon</string>
-  <key>CFBundleIdentifier</key><string>com.tw050x.slate</string>
-  <key>CFBundleName</key><string>slate</string>
+  <key>CFBundleIdentifier</key><string>$id</string>
+  <key>CFBundleName</key><string>$name</string>
+  <key>CFBundleDisplayName</key><string>$name</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>

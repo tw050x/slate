@@ -36,6 +36,7 @@ const SOLID: u32 = 0;
 const GLYPH: u32 = 1;
 const EMOJI: u32 = 2;
 const BORDER: u32 = 3;
+const FADE: u32 = 4;
 
 /// A glyph in the atlas, positioned relative to its cell.
 #[derive(Clone, Copy)]
@@ -294,8 +295,13 @@ impl Renderer {
         self.quads.clear();
     }
 
-    pub fn divider(&mut self, rect: Rect) {
-        self.rect([rect.x, rect.y], [rect.w, rect.h], theme::DIVIDER_COLOR);
+    /// The line between two panes, fading in over `fade` pixels from its top.
+    pub fn divider(&mut self, rect: Rect, fade: f32) {
+        self.quads.push(Quad {
+            uv_pos: [fade, 0.0],
+            kind: if fade > 0.0 { FADE } else { SOLID },
+            ..solid([rect.x, rect.y], [rect.w, rect.h], theme::DIVIDER_COLOR)
+        });
     }
 
     /// The card behind a submitted command or the current tab.
@@ -304,9 +310,20 @@ impl Renderer {
         self.rounded(rect, radius, rect.w.max(rect.h), color);
     }
 
-    /// The border of the input box or a tab.
+    /// The border of a tab.
     pub fn outline(&mut self, rect: Rect, radius: f32, width: f32) {
         self.rounded(rect, radius, width, theme::BORDER);
+    }
+
+    /// The border of the input box. `square` says which of its bottom corners, left and right,
+    /// aren't rounded.
+    pub fn input_box(&mut self, rect: Rect, radius: f32, width: f32, square: [bool; 2]) {
+        self.quads.push(Quad {
+            uv_pos: [radius, width],
+            uv_size: square.map(|square| if square { 1.0 } else { 0.0 }),
+            kind: BORDER,
+            ..solid([rect.x, rect.y], [rect.w, rect.h], theme::BORDER)
+        });
     }
 
     fn rounded(&mut self, rect: Rect, radius: f32, border: f32, color: Rgb) {

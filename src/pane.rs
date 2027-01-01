@@ -91,6 +91,11 @@ pub struct Pane {
     /// What they were before, and when they changed.
     pub old_info: Info,
     pub info_swap: Swap,
+    /// The last command submitted.
+    command: Option<String>,
+    /// What the pane was called before its last command, and when that changed.
+    pub old_name: Option<String>,
+    pub name_swap: Swap,
     /// When the input field went away, until that is shown.
     pub submitted: Option<Instant>,
 }
@@ -142,6 +147,9 @@ impl Pane {
             info: Info::default(),
             old_info: Info::default(),
             info_swap: Swap::start(),
+            command: None,
+            old_name: None,
+            name_swap: Swap::start(),
             submitted: None,
         })
     }
@@ -196,6 +204,23 @@ impl Pane {
             self.info_swap = Swap::start();
         }
         changed
+    }
+
+    /// What its tab is called: the last command, or the folder until there is one.
+    pub fn name(&self) -> &str {
+        let command = self.command.as_deref();
+        command.unwrap_or_else(|| self.info.folder_name())
+    }
+
+    /// Take note of a submitted command, if that is what this window title says.
+    pub fn title_changed(&mut self, title: &str) -> bool {
+        let Some(command) = title.strip_prefix(shell::COMMAND_TITLE) else {
+            return false;
+        };
+        self.old_name = Some(self.name().into());
+        self.name_swap = Swap::start();
+        self.command = Some(command.trim().into());
+        true
     }
 
     pub fn mode(&self) -> TermMode {

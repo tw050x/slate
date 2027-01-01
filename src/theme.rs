@@ -35,6 +35,8 @@ pub const TOP_BAR: f32 = 32.0;
 pub const TABS_LEFT: f32 = 80.0;
 /// Width of a tab when there is room, in points.
 pub const TAB_WIDTH: f32 = 180.0;
+/// Width tabs keep before the clock gives way, in points.
+pub const TAB_WIDTH_BY_CLOCK: f32 = 100.0;
 /// Space between tabs, and above and below them, in points.
 pub const TAB_GAP: f32 = 4.0;
 /// Space between a tab's edge and its text, in points.
@@ -48,6 +50,8 @@ pub const PILL_PADDING: f32 = 5.0;
 pub const PILL_RADIUS: f32 = TAB_RADIUS - PILL_GAP;
 /// Thickness of the line between panes, in points.
 pub const DIVIDER: f32 = 1.0;
+/// How far a line between panes takes to fade in below the top bar, in points.
+pub const DIVIDER_FADE: f32 = 64.0;
 /// How long each letter takes when the clock or a folder changes.
 pub const SWAP_STEP: Duration = Duration::from_millis(12);
 pub const SCROLLBACK: usize = 10_000;
@@ -61,7 +65,7 @@ pub const CARD: Rgb = rgb(0x1b1e22);
 pub const TAB: Rgb = rgb(0x343a41);
 /// The border of the input box and tabs.
 pub const BORDER: Rgb = rgb(0x434a52);
-/// The clock in the input box. The same green as the time on submitted commands.
+/// The clock in the top bar. The same green as the time on submitted commands.
 pub const CLOCK: Rgb = ANSI[2];
 /// The folder in the input box, and the names of tabs in the background.
 pub const INFO: Rgb = rgb(0x8b939b);

@@ -47,7 +47,7 @@ const INFO_DELAY: Duration = Duration::from_millis(100);
 /// How long the input field lingers after enter. Most commands finish sooner, and then the
 /// field never visibly goes away.
 const FIELD_LINGER: Duration = Duration::from_millis(60);
-/// Columns between the folder, the branch and the clock.
+/// Columns between the folder and the branch.
 const INFO_GAP: usize = 2;
 /// Splits that would leave a pane smaller than this are refused.
 const MIN_COLUMNS: usize = 10;
@@ -64,6 +64,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
+}
+
+/// What Mission Control calls the window: "slate", or "slate development" for a local build.
+fn app_name() -> String {
+    let exe = std::env::current_exe().ok();
+    let name = exe.as_ref().and_then(|exe| exe.file_name());
+    name.map_or("slate".into(), |name| name.to_string_lossy().into_owned())
 }
 
 /// By default macOS shows an accent picker when a key is held down, instead of repeating it.
@@ -216,7 +223,7 @@ impl State {
         // The title bar is transparent and drawn over, leaving only the traffic lights. Unlike a
         // borderless window this keeps the system's resizing, shadow, tiling and full screen.
         let attributes = Window::default_attributes()
-            .with_title("slate")
+            .with_title(app_name())
             .with_inner_size(LogicalSize::new(960.0, 640.0))
             .with_min_inner_size(LogicalSize::new(240.0, 180.0))
             .with_title_hidden(true)
@@ -483,13 +490,58 @@ impl State {
     }
 
     /// Where the tabs are in the top bar.
+    /// Columns kept for the clock at the right of the top bar. Always enough for the longest time,
+    /// so that tabs don't move when it changes. It gets shorter when space is short, and then goes.
+    fn clock_columns(&self) -> usize {
+        let bar = self.window.inner_size().width as f32 - self.points(theme::TABS_LEFT);
+        let tabs = self.tabs.len() as f32 * self.points(theme::TAB_WIDTH_BY_CLOCK);
+        [info::CLOCK_COLUMNS, info::PLAIN_CLOCK_COLUMNS]
+            .into_iter()
+            .find(|columns| tabs + self.clock_width(*columns) <= bar)
+            .unwrap_or(0)
+    }
+
+    /// Width of the clock and the space to its right.
+    fn clock_width(&self, columns: usize) -> f32 {
+        if columns == 0 {
+            return 0.0;
+        }
+        columns as f32 * self.renderer.text.small_width + self.points(theme::PADDING)
+    }
+
+    /// Where the top of small text goes for it to be in the middle of the top bar.
+    fn top_bar_text(&self) -> f32 {
+        // Small text sits on the baseline of normal text, so its middle is lower. Capitals are
+        // about 0.7 of the font size tall.
+        let lift = self.points(0.7 * (theme::FONT_SIZE - theme::SMALL_FONT_SIZE) / 2.0);
+        let space = self.points(theme::TOP_BAR) - self.renderer.text.cell_height;
+        (space / 2.0).round() - lift
+    }
+
+    fn draw_clock(&mut self) {
+        let fitted = |clock: &str| match self.clock_columns() {
+            0 => String::new(),
+            info::PLAIN_CLOCK_COLUMNS => info::plain_clock(clock).into(),
+            _ => clock.into(),
+        };
+        let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
+        let clock = self.clock_swap.right_aligned(&old, &new);
+        let right = self.window.inner_size().width as f32;
+        let x = right - self.clock_width(clock.width());
+        let y = self.top_bar_text();
+        self.renderer.small_label(&clock, [x, y], theme::CLOCK);
+    }
+
     fn tab_rects(&self) -> Vec<Rect> {
         let gap = self.points(theme::TAB_GAP);
         let left = self.points(theme::TABS_LEFT);
         let bar = Rect {
             x: left,
             y: gap,
-            w: self.window.inner_size().width as f32 - left - gap,
+            w: self.window.inner_size().width as f32
+                - left
+                - gap
+                - self.clock_width(self.clock_columns()),
             h: self.points(theme::TOP_BAR) - 2.0 * gap,
         };
         layout::tabs(bar, self.tabs.len(), self.points(theme::TAB_WIDTH), gap)
@@ -504,13 +556,8 @@ impl State {
         let padding = self.points(theme::TAB_PADDING);
         let radius = self.points(theme::TAB_RADIUS);
         let border = self.points(theme::BORDER_WIDTH).max(1.0);
-        let (cw, ch) = (
-            self.renderer.text.small_width,
-            self.renderer.text.cell_height,
-        );
-        // Small text sits on the baseline of normal text, so its middle is lower. Capitals are
-        // about 0.7 of the font size tall.
-        let lift = self.points(0.7 * (theme::FONT_SIZE - theme::SMALL_FONT_SIZE) / 2.0);
+        let cw = self.renderer.text.small_width;
+        let y = self.top_bar_text();
         for (i, rect) in self.tab_rects().into_iter().enumerate() {
             let color = if i == self.current {
                 self.renderer.card(rect, radius, theme::TAB);
@@ -522,7 +569,6 @@ impl State {
             let Some(pane) = self.panes.get(&self.tabs[i].focus) else {
                 continue;
             };
-            let y = rect.y + ((rect.h - ch) / 2.0).round() - lift;
             let mut room = rect.w - 2.0 * padding;
 
             // The focused pane's agent, or else the one in the oldest pane that has one.
@@ -550,12 +596,11 @@ impl State {
                 }
             }
             let columns = (room / cw) as usize;
-            let name = |info: &Info| -> Vec<char> {
-                let name = info::fit_start(info.folder_name(), columns);
-                name.chars().collect()
-            };
-            let (old, new) = (name(&pane.old_info), name(&pane.info));
-            let name = pane.info_swap.left_aligned(&old, &new, ' ');
+            let fitted =
+                |name: &str| -> Vec<char> { info::fit_start(name, columns).chars().collect() };
+            let new = fitted(pane.name());
+            let old = pane.old_name.as_deref().map_or(new.clone(), fitted);
+            let name = pane.name_swap.left_aligned(&old, &new, ' ');
             let name: String = name.into_iter().collect();
             self.renderer
                 .small_label(&name, [rect.x + padding, y], color);
@@ -576,10 +621,15 @@ impl State {
     }
 
     fn pane_event(&mut self, PaneEvent { pane: id, event }: PaneEvent) {
-        let Some(pane) = self.panes.get(&id) else {
+        let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
         match event {
+            Event::Title(title) => {
+                if pane.title_changed(&title) {
+                    self.window.request_redraw();
+                }
+            }
             Event::Wakeup => {
                 if self.arrangement.rect(id).is_some() {
                     self.window.request_redraw();
@@ -683,13 +733,24 @@ impl State {
                 output_shift,
             });
         }
+        // Lines that reach the top bar fade out below it.
+        let top = self.arrangement.panes.iter().map(|(_, rect)| rect.y);
+        let top = top.fold(f32::INFINITY, f32::min);
+        let fade = self.points(theme::DIVIDER_FADE);
         for divider in &self.arrangement.dividers {
-            self.renderer.divider(*divider);
+            let reaches_top = divider.h > divider.w && divider.y <= top;
+            let fade = if reaches_top {
+                fade.min(divider.h)
+            } else {
+                0.0
+            };
+            self.renderer.divider(*divider, fade);
         }
         if let Some(next) = self.next_swap() {
             self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
         }
         self.draw_tabs();
+        self.draw_clock();
         self.window.pre_present_notify();
         if !self.renderer.present() {
             self.window.request_redraw();
@@ -737,6 +798,12 @@ impl State {
     /// When to draw the next letter of any text that is changing.
     fn next_swap(&self) -> Option<Instant> {
         let clock = self.clock.width().max(self.old_clock.width());
+        let tab = self.points(theme::TAB_WIDTH) / self.renderer.text.small_width;
+        let names = self.panes.values().filter_map(|pane| {
+            let length = |name: &str| name.chars().count().min(tab as usize);
+            let old = length(pane.old_name.as_deref()?);
+            pane.name_swap.next(old.max(length(pane.name())))
+        });
         let panes = self.panes.values().filter_map(|pane| {
             let length = |info: &Info| {
                 let branch = info.branch.as_deref().unwrap_or_default();
@@ -745,14 +812,13 @@ impl State {
             let length = length(&pane.info).max(length(&pane.old_info));
             pane.info_swap.next(length)
         });
-        panes.chain(self.clock_swap.next(clock)).min()
+        let clock = self.clock_swap.next(clock);
+        panes.chain(names).chain(clock).min()
     }
 
-    /// The box at the bottom of a pane: folder and branch on the left, time on the right, and
-    /// room for the input field below them.
+    /// The box at the bottom of a pane: folder and branch, and room for the input field below
+    /// them.
     fn draw_input_box(&mut self, id: PaneId, rect: Rect) {
-        /// Enough for the longest plain time and some of the folder.
-        const MIN_COLUMNS_FOR_CLOCK: usize = 42;
         let Some(pane) = self.panes.get(&id) else {
             return;
         };
@@ -769,29 +835,7 @@ impl State {
             h: rect.y + rect.h - outside - top,
         };
 
-        // The clock gets shorter when space is short, and then goes.
-        let branch = pane.info.branch.as_deref().unwrap_or_default();
-        let gap = if branch.is_empty() { 0 } else { INFO_GAP };
-        let wanted = pane.info.folder.width() + gap + branch.width();
-        let fitted = |clock: &str| {
-            if pane.size.columns < MIN_COLUMNS_FOR_CLOCK {
-                String::new()
-            } else if wanted + INFO_GAP + clock.width() > pane.size.columns {
-                info::plain_clock(clock).to_string()
-            } else {
-                clock.to_string()
-            }
-        };
-        let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
-        let clock = self.clock_swap.right_aligned(&old, &new);
-        let clock_x = rect.x + rect.w - padding - clock.width() as f32 * cw;
-        let taken = if clock.is_empty() {
-            0
-        } else {
-            clock.width() + INFO_GAP
-        };
-        let columns = pane.size.columns - taken;
-
+        let columns = pane.size.columns;
         let (old, new) = (
             info_letters(&pane.old_info, columns),
             info_letters(&pane.info, columns),
@@ -800,14 +844,19 @@ impl State {
 
         let radius = self.points(theme::BOX_RADIUS);
         let width = self.points(theme::BORDER_WIDTH).max(1.0);
-        self.renderer.outline(border, radius, width);
+        // Only the corners in a corner of the window are rounded to follow it.
+        let size = self.window.inner_size();
+        let at_bottom = rect.y + rect.h >= size.height as f32;
+        let at_left = rect.x <= 0.0;
+        let at_right = rect.x + rect.w >= size.width as f32;
+        let square = [!(at_bottom && at_left), !(at_bottom && at_right)];
+        self.renderer.input_box(border, radius, width, square);
         let mut x = x;
         for run in letters.chunk_by(|a, b| a.1 == b.1) {
             let text: String = run.iter().map(|(letter, _)| letter).collect();
             self.renderer.label(&text, [x, y], run[0].1);
             x += text.width() as f32 * cw;
         }
-        self.renderer.label(&clock, [clock_x, y], theme::CLOCK);
     }
 
     // --- Keyboard ---
