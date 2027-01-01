@@ -1,0 +1,215 @@
+//! Every look-and-feel decision lives here. There is no config file by design.
+
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+pub const FONT: &str = "Menlo";
+/// Tried in order for symbols that would otherwise come out as emoji, such as `⏺`.
+pub const SYMBOL_FONTS: [&str; 2] = ["STIX Two Math", "Apple Symbols"];
+/// Nominal size in points. Nudged slightly so that a cell is a whole number of pixels wide.
+pub const FONT_SIZE: f32 = 13.0;
+/// Nominal size of tab names, and the time and folder on command cards, in points.
+pub const SMALL_FONT_SIZE: f32 = 10.5;
+/// Space between a pane's edge and its text, in points.
+pub const PADDING: f32 = 14.0;
+/// How far the card behind a submitted command reaches above and below its text, in points. The
+/// rest of the empty line on each side is left as space.
+pub const COMMAND_PADDING: f32 = 5.0;
+/// Space between the edge of the input box and its text, in points.
+pub const BOX_PADDING: f32 = 8.0;
+/// Space between the info row and the input row, in points.
+pub const BOX_ROW_GAP: f32 = 4.0;
+/// Thickness of the border of the input box and tabs, in points.
+pub const BORDER_WIDTH: f32 = 1.0;
+/// Corner radius macOS gives the window, in points.
+const WINDOW_RADIUS: f32 = 16.0;
+/// Corner radius of the input box and command cards, in points. Shares a centre with the window's
+/// corners, so the gap between the two stays even all the way round.
+pub const BOX_RADIUS: f32 = WINDOW_RADIUS - (PADDING - BOX_PADDING);
+/// Empty strip along the top of the window that holds the traffic lights and drags it, in points.
+/// Matches the system title bar height.
+pub const TOP_BAR: f32 = 32.0;
+/// Where tabs start, clear of the traffic lights, in points.
+pub const TABS_LEFT: f32 = 80.0;
+/// Width of a tab when there is room, in points.
+pub const TAB_WIDTH: f32 = 180.0;
+/// Space between tabs, and above and below them, in points.
+pub const TAB_GAP: f32 = 4.0;
+/// Space between a tab's edge and its text, in points.
+pub const TAB_PADDING: f32 = 8.0;
+pub const TAB_RADIUS: f32 = 6.0;
+/// Space between the edge of a tab and the pill at its end, in points.
+pub const PILL_GAP: f32 = 4.0;
+/// Space between the left and right edges of a pill and its text, in points.
+pub const PILL_PADDING: f32 = 5.0;
+/// Shares a centre with the tab's corners.
+pub const PILL_RADIUS: f32 = TAB_RADIUS - PILL_GAP;
+/// Thickness of the line between panes, in points.
+pub const DIVIDER: f32 = 1.0;
+pub const SCROLLBACK: usize = 10_000;
+
+pub const BACKGROUND: Rgb = rgb(0x121416);
+pub const FOREGROUND: Rgb = rgb(0xdfe2e6);
+pub const CURSOR: Rgb = rgb(0xc5cad0);
+/// Behind submitted commands.
+pub const CARD: Rgb = rgb(0x1b1e22);
+/// Behind the current tab.
+pub const TAB: Rgb = rgb(0x343a41);
+/// The border of the input box and tabs.
+pub const BORDER: Rgb = rgb(0x434a52);
+/// The clock in the input box. Matches the time on submitted commands.
+pub const CLOCK: Rgb = ANSI[2];
+/// The folder in the input box, and the names of tabs in the background.
+pub const INFO: Rgb = rgb(0x8b939b);
+/// The git branch in the input box.
+pub const BRANCH: Rgb = rgb(0xf87171);
+pub const SELECTION: Rgb = rgb(0x3a4047);
+pub const DIVIDER_COLOR: Rgb = rgb(0x2e3237);
+
+/// An AI agent that tabs show a pill for while it runs.
+#[derive(Debug, PartialEq)]
+pub struct Agent {
+    /// Name of its program or script.
+    pub command: &'static str,
+    pub label: &'static str,
+    /// Behind the label, which is dark.
+    pub color: Rgb,
+}
+
+pub const AGENTS: [Agent; 17] = [
+    agent("claude", "Claude", 0xd97757),
+    agent("codex", "Codex", 0xdfe2e6),
+    agent("copilot", "Copilot", 0xc084fc),
+    agent("opencode", "OpenCode", 0xfab283),
+    agent("gemini", "Gemini", 0x7baaf7),
+    agent("cursor-agent", "Cursor", 0xb8bec5),
+    agent("aider", "Aider", 0x4ade80),
+    agent("amp", "Amp", 0xf87171),
+    agent("goose", "Goose", 0x5eead4),
+    agent("crush", "Crush", 0xf472b6),
+    agent("qwen", "Qwen", 0xa78bfa),
+    agent("droid", "Droid", 0xfb923c),
+    agent("kiro-cli", "Kiro", 0xb794f6),
+    agent("auggie", "Auggie", 0x86efac),
+    agent("grok", "Grok", 0xc8cdd2),
+    agent("vibe", "Vibe", 0xfbbf24),
+    agent("kimi", "Kimi", 0x67e8f9),
+];
+
+const fn agent(command: &'static str, label: &'static str, color: u32) -> Agent {
+    Agent {
+        command,
+        label,
+        color: rgb(color),
+    }
+}
+
+const ANSI: [Rgb; 16] = [
+    rgb(0x060708), // black
+    rgb(0xf87171), // red
+    rgb(0x4ade80), // green
+    rgb(0xfacc15), // yellow
+    rgb(0x60a5fa), // blue
+    rgb(0xc084fc), // magenta
+    rgb(0x22d3ee), // cyan
+    rgb(0xc8cdd2), // white
+    rgb(0x818991), // bright black
+    rgb(0xfca5a5), // bright red
+    rgb(0x86efac), // bright green
+    rgb(0xfde047), // bright yellow
+    rgb(0x93c5fd), // bright blue
+    rgb(0xd8b4fe), // bright magenta
+    rgb(0x67e8f9), // bright cyan
+    rgb(0xf8fafc), // bright white
+];
+
+const fn rgb(hex: u32) -> Rgb {
+    Rgb {
+        r: (hex >> 16) as u8,
+        g: (hex >> 8) as u8,
+        b: hex as u8,
+    }
+}
+
+/// Resolve a cell colour, honouring any palette overrides set by the running program.
+pub fn resolve(color: Color, overrides: &Colors) -> Rgb {
+    match color {
+        Color::Spec(rgb) => rgb,
+        Color::Indexed(index) => palette(index as usize, overrides),
+        Color::Named(name) => palette(name as usize, overrides),
+    }
+}
+
+/// Look up a colour by its index in alacritty's extended palette.
+pub fn palette(index: usize, overrides: &Colors) -> Rgb {
+    const FG: usize = NamedColor::Foreground as usize;
+    const BG: usize = NamedColor::Background as usize;
+    const CUR: usize = NamedColor::Cursor as usize;
+    const DIM_BLACK: usize = NamedColor::DimBlack as usize;
+    const DIM_WHITE: usize = NamedColor::DimWhite as usize;
+    const DIM_FG: usize = NamedColor::DimForeground as usize;
+
+    if index < alacritty_terminal::term::color::COUNT
+        && let Some(rgb) = overrides[index]
+    {
+        return rgb;
+    }
+    match index {
+        0..=15 => ANSI[index],
+        16..=231 => {
+            let i = index - 16;
+            let level = |n: usize| if n == 0 { 0 } else { (55 + n * 40) as u8 };
+            Rgb {
+                r: level(i / 36),
+                g: level(i / 6 % 6),
+                b: level(i % 6),
+            }
+        }
+        232..=255 => {
+            let v = (8 + (index - 232) * 10) as u8;
+            Rgb { r: v, g: v, b: v }
+        }
+        BG => BACKGROUND,
+        CUR => CURSOR,
+        DIM_BLACK..=DIM_WHITE => dim(ANSI[index - DIM_BLACK]),
+        DIM_FG => dim(FOREGROUND),
+        FG => FOREGROUND,
+        _ => FOREGROUND,
+    }
+}
+
+/// Fade a colour towards the background.
+pub fn dim(c: Rgb) -> Rgb {
+    let mix = |a: u8, b: u8| ((a as u16 * 2 + b as u16) / 3) as u8;
+    Rgb {
+        r: mix(c.r, BACKGROUND.r),
+        g: mix(c.g, BACKGROUND.g),
+        b: mix(c.b, BACKGROUND.b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xterm_palette() {
+        let none = Colors::default();
+        assert_eq!(palette(16, &none), rgb(0x000000));
+        assert_eq!(palette(196, &none), rgb(0xff0000));
+        assert_eq!(palette(231, &none), rgb(0xffffff));
+        assert_eq!(palette(232, &none), rgb(0x080808));
+        assert_eq!(palette(255, &none), rgb(0xeeeeee));
+    }
+
+    #[test]
+    fn programs_can_override_colours() {
+        let mut colors = Colors::default();
+        colors[1] = Some(rgb(0x123456));
+        assert_eq!(resolve(Color::Indexed(1), &colors), rgb(0x123456));
+        assert_eq!(
+            resolve(Color::Named(NamedColor::Background), &colors),
+            BACKGROUND
+        );
+    }
+}

@@ -1,0 +1,132 @@
+//! Recognises the AI agents that run in a terminal, to label tabs with them.
+
+use std::ptr::null_mut;
+
+use crate::theme::{AGENTS, Agent};
+
+/// The agent that a process is, if it is one.
+pub fn identify(pid: libc::pid_t) -> Option<&'static Agent> {
+    find(&process_name(pid), &process_arguments(pid))
+}
+
+fn find(name: &str, arguments: &[String]) -> Option<&'static Agent> {
+    let named = |name: &str| AGENTS.iter().find(|agent| agent.command == name);
+    let started_as = file_name(arguments.first().map_or("", |path| path));
+    named(name).or_else(|| named(started_as)).or_else(|| {
+        // Scripts run as their interpreter, followed by any options for it and then the script.
+        let interpreter = started_as.to_lowercase();
+        if !["node", "bun", "deno", "python"]
+            .iter()
+            .any(|known| interpreter.starts_with(known))
+        {
+            return None;
+        }
+        let script = arguments.iter().skip(1).find(|arg| !arg.starts_with('-'))?;
+        let script = file_name(script);
+        named(script.split_once('.').map_or(script, |(stem, _)| stem))
+    })
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn process_name(pid: libc::pid_t) -> String {
+    let mut name = vec![0; 64];
+    // SAFETY: the buffer is valid for the length given.
+    let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+    name.truncate(length.max(0) as usize);
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+/// What a process was started with, its own name first. Empty if that can't be read.
+fn process_arguments(pid: libc::pid_t) -> Vec<String> {
+    let mut query = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut read = |buffer: *mut u8, size: &mut usize| {
+        let length = query.len() as u32;
+        // SAFETY: `buffer` is null, which asks for the size, or valid for `size` bytes.
+        unsafe {
+            libc::sysctl(
+                query.as_mut_ptr(),
+                length,
+                buffer.cast(),
+                size,
+                null_mut(),
+                0,
+            ) == 0
+        }
+    };
+    let mut size = 0;
+    if !read(null_mut(), &mut size) {
+        return Vec::new();
+    }
+    let mut buffer = vec![0; size];
+    if !read(buffer.as_mut_ptr(), &mut size) {
+        return Vec::new();
+    }
+    buffer.truncate(size);
+    parse_arguments(&buffer).unwrap_or_default()
+}
+
+/// The kernel gives the number of arguments, the program's path, some padding and then the
+/// arguments, followed by the environment.
+fn parse_arguments(buffer: &[u8]) -> Option<Vec<String>> {
+    let (count, rest) = buffer.split_first_chunk::<4>()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let path_end = rest.iter().position(|byte| *byte == 0)?;
+    let rest = &rest[path_end..];
+    let start = rest.iter().position(|byte| *byte != 0)?;
+    let arguments = rest[start..].split(|byte| *byte == 0).take(count);
+    Some(
+        arguments
+            .map(|argument| String::from_utf8_lossy(argument).into_owned())
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(name: &str, arguments: &[&str]) -> Option<&'static str> {
+        let arguments: Vec<String> = arguments.iter().map(|arg| arg.to_string()).collect();
+        find(name, &arguments).map(|agent| agent.label)
+    }
+
+    #[test]
+    fn programs() {
+        assert_eq!(label("claude", &["claude"]), Some("Claude"));
+        assert_eq!(label("opencode", &[]), Some("OpenCode"));
+        assert_eq!(label("zsh", &["-zsh"]), None);
+    }
+
+    #[test]
+    fn scripts() {
+        assert_eq!(label("node", &["node", "/x/bin/codex"]), Some("Codex"));
+        assert_eq!(
+            label("node", &["node", "--no-warnings", "/x/codex.js", "hi"]),
+            Some("Codex")
+        );
+        assert_eq!(
+            label("python3.12", &["/x/python3.12", "/x/bin/aider"]),
+            Some("Aider")
+        );
+        assert_eq!(label("node", &["/x/bin/cursor-agent"]), Some("Cursor"));
+    }
+
+    #[test]
+    fn only_the_program_itself_counts() {
+        assert_eq!(label("vim", &["vim", "codex"]), None);
+        assert_eq!(label("node", &["node", "server.js", "codex"]), None);
+        assert_eq!(label("node", &["node", "/x/codex/server.js"]), None);
+    }
+
+    #[test]
+    fn reads_real_processes() {
+        let pid = std::process::id() as libc::pid_t;
+        assert!(process_name(pid).starts_with("slate"));
+        assert_eq!(process_arguments(pid), std::env::args().collect::<Vec<_>>());
+        assert_eq!(process_name(-1), "");
+        assert!(process_arguments(-1).is_empty());
+    }
+}
