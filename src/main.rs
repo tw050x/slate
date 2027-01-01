@@ -5,6 +5,7 @@ mod info;
 mod input;
 mod layout;
 mod pane;
+mod rain;
 mod render;
 mod shell;
 mod swap;
@@ -42,8 +43,8 @@ use activity::Status;
 use info::Info;
 use layout::{Arrangement, Frame, Overview, PaneId, Rect, Resize, Strip};
 use pane::{GridSize, Pane, PaneEvent};
+use rain::{Ink, Rain};
 use render::{PaneView, Renderer};
-use swap::Swap;
 use view::{INDENT, View};
 
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -137,6 +138,10 @@ impl ApplicationHandler<PaneEvent> for App {
         if state.activity_due.is_some_and(|due| due <= Instant::now()) {
             state.update_activity();
         }
+        if state.settle_due.is_some_and(|due| due <= Instant::now()) {
+            state.settle_due = None;
+            state.settle();
+        }
         if state.redraw_due.is_some_and(|due| due <= Instant::now()) {
             state.redraw_due = None;
             state.window.request_redraw();
@@ -144,14 +149,19 @@ impl ApplicationHandler<PaneEvent> for App {
         let (clock, until_next) = info::clock();
         if clock != state.clock {
             state.old_clock = std::mem::replace(&mut state.clock, clock);
-            state.clock_swap = Swap::start();
+            state.clock_rain = Rain::start();
             state.window.request_redraw();
         }
         let next = Instant::now() + until_next;
-        let next = [state.info_due, state.activity_due, state.redraw_due]
-            .into_iter()
-            .flatten()
-            .fold(next, Instant::min);
+        let next = [
+            state.info_due,
+            state.activity_due,
+            state.settle_due,
+            state.redraw_due,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(next, Instant::min);
         event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 }
@@ -169,6 +179,8 @@ struct Cell {
 struct Mouse {
     x: f32,
     y: f32,
+    /// Whether it is over the window.
+    inside: bool,
     /// Pane the current drag started in, and the button held. Stays the target until release.
     drag: Option<(PaneId, MouseButton)>,
     /// Whether that drag is reported to the program rather than selecting text.
@@ -176,6 +188,9 @@ struct Mouse {
     last_report: Option<(usize, i32)>,
     last_click: Option<(Instant, f32, f32)>,
     clicks: u8,
+    /// The last click in the overview: when, on which pane, and whether that went to the pane
+    /// rather than already being there.
+    overview_click: Option<(Instant, PaneId, bool)>,
     /// The line between panes being dragged.
     resize: Option<Resize>,
     /// Whether the current swipe moves the strip, rather than scrolling a pane.
@@ -198,6 +213,14 @@ struct State {
     width: f32,
     strip: Strip,
     slide: Option<Slide>,
+    /// Whether the strip is being swiped, or is lining up after that.
+    swiping: bool,
+    /// When the last swipe came to rest, unless the strip has moved by itself since.
+    swiped: Option<Instant>,
+    /// The pane that was last double clicked in the overview, and when.
+    flash: Option<(PaneId, Instant)>,
+    /// When to line up with the nearest pane, after a swipe.
+    settle_due: Option<Instant>,
     /// The pane that has the keyboard.
     focus: PaneId,
     panes: HashMap<PaneId, Pane>,
@@ -220,7 +243,7 @@ struct State {
     clock: String,
     /// What the clock said before, and when it changed.
     old_clock: String,
-    clock_swap: Swap,
+    clock_rain: Rain,
 }
 
 impl State {
@@ -252,6 +275,10 @@ impl State {
             width,
             strip: Strip::new(first, 0.0),
             slide: None,
+            swiping: false,
+            swiped: None,
+            flash: None,
+            settle_due: None,
             focus: first,
             panes: HashMap::new(),
             arrangement: Arrangement::default(),
@@ -266,7 +293,7 @@ impl State {
             redraw_due: None,
             old_clock: clock.clone(),
             clock,
-            clock_swap: Swap::start(),
+            clock_rain: Rain::start(),
         };
         state.strip = Strip::new(first, state.new_share());
         state.rearrange();
@@ -438,13 +465,51 @@ impl State {
         if to == heading {
             return false;
         }
+        self.stop_swiping();
+        self.slide_to(to);
+        true
+    }
+
+    /// Forget about a swipe when the strip moves for another reason.
+    fn stop_swiping(&mut self) {
+        self.swiping = false;
+        self.swiped = None;
+    }
+
+    /// Slide the last bit when a swipe ends with a pane nearly lined up with the window.
+    fn settle(&mut self) {
+        if !self.swiping {
+            return;
+        }
+        match self.settling() {
+            Some(to) if to != self.strip.scroll && self.mouse.resize.is_none() => self.slide_to(to),
+            _ => {
+                self.swiping = false;
+                self.swiped = Some(Instant::now());
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    /// Where the strip will line up if the swipe ends here, or is doing so now.
+    fn settling(&self) -> Option<f32> {
+        if !self.swiping {
+            return None;
+        }
+        let reach = self.points(theme::SETTLE_REACH);
+        match &self.slide {
+            Some(slide) => Some(slide.to),
+            None => self.strip.settle(self.strip.scroll, reach, &self.frame()),
+        }
+    }
+
+    fn slide_to(&mut self, to: f32) {
         self.slide = Some(Slide {
             from: self.strip.scroll,
             to,
             start: Instant::now(),
         });
         self.window.request_redraw();
-        true
     }
 
     /// Move the strip to where a slide has got to. Returns whether there is more to come.
@@ -457,6 +522,10 @@ impl State {
         let scroll = slide.from + (slide.to - slide.from) * part;
         if part >= 1.0 {
             self.slide = None;
+            if self.swiping {
+                self.swiping = false;
+                self.swiped = Some(Instant::now());
+            }
         }
         self.scroll_to(scroll);
         self.slide.is_some()
@@ -518,6 +587,18 @@ impl State {
         self.reveal(id)
     }
 
+    /// Make a pane fill the window, or go back to what it was before.
+    fn toggle_full(&mut self, id: PaneId) {
+        let (frame, share) = (self.frame(), self.new_share());
+        let heading = self.slide.take().map_or(self.strip.scroll, |s| s.to);
+        let to = self.strip.toggle_full(id, share, heading, &frame).round();
+        self.stop_swiping();
+        self.rearrange();
+        if to != self.strip.scroll {
+            self.slide_to(to);
+        }
+    }
+
     /// Go to a pane by its place in the strip, if there is one there.
     fn go_to(&mut self, index: usize) {
         if let Some(id) = self.strip.pane(index) {
@@ -545,7 +626,7 @@ impl State {
         if columns == 0 {
             return 0.0;
         }
-        columns as f32 * self.renderer.text.small_width + self.points(theme::PADDING)
+        columns as f32 * self.renderer.text.small_width + self.points(theme::HEADER_MARGIN)
     }
 
     /// Where the top of small text goes for it to be in the middle of the top bar.
@@ -569,46 +650,62 @@ impl State {
             _ => clock.into(),
         };
         let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
-        let clock = self.clock_swap.right_aligned(&old, &new);
         let right = self.window.inner_size().width as f32;
-        let x = right - self.clock_width(clock.width());
-        let y = self.top_bar_text();
-        self.renderer.small_label(&clock, [x, y], theme::CLOCK);
+        let (y, fall) = (self.top_bar_text(), self.points(theme::RAIN_ROW));
+        for each in self.clock_rain.letters(&old, &new) {
+            let (color, strength) = match each.ink {
+                Ink::Time => (theme::CLOCK, 1.0),
+                Ink::Scrambled => (theme::SCRAMBLED, 1.0),
+                Ink::Drop(left) => (theme::CLOCK, left * theme::RAIN),
+            };
+            let place = [
+                right - self.clock_width(each.from_right),
+                y + each.row as f32 * fall,
+            ];
+            let mut letter = [0; 4];
+            let letter = each.letter.encode_utf8(&mut letter);
+            self.renderer.small_label(letter, place, color, strength);
+        }
     }
 
     // --- Overview ---
 
     /// Where panes are in the overview. Each is as tall as its row, to be easy to click.
     fn overview(&self) -> Overview {
-        // The gaps at the ends don't show, so this lines up with the text below.
-        let x = self.points(theme::PADDING - theme::OVERVIEW_GAP / 2.0);
-        let row = Rect {
-            x,
-            y: self.points(theme::TOP_BAR),
-            w: (self.window.inner_size().width as f32 - 2.0 * x).max(0.0),
-            h: self.points(theme::OVERVIEW_ROW),
-        };
-        self.strip.overview(&self.frame(), row)
+        self.overview_at(self.strip.scroll)
     }
 
-    /// Returns when the next frame is due, if something is pulsing.
+    fn overview_at(&self, scroll: f32) -> Overview {
+        let row = Rect {
+            x: 0.0,
+            y: self.points(theme::TOP_BAR),
+            w: self.window.inner_size().width as f32,
+            h: self.points(theme::OVERVIEW_ROW),
+        };
+        self.strip.overview(scroll, &self.frame(), row)
+    }
+
+    /// Returns when the next frame is due, if something in it is changing.
     fn draw_overview(&mut self) -> Option<Instant> {
         let overview = self.overview();
-        let middle = |rect: Rect, h: f32| Rect {
-            y: rect.y + ((rect.h - h) / 2.0).round(),
-            h,
-            ..rect
-        };
-        let gap = self.points(theme::OVERVIEW_GAP);
+        let half_gap = self.points(theme::OVERVIEW_GAP / 2.0);
         let time = self.opened.elapsed().as_secs_f32() / theme::PULSE.as_secs_f32();
         let glow = 0.5 - 0.5 * (time * std::f32::consts::TAU).cos();
         let mut pulsing = false;
-        for (id, rect) in overview.panes {
+        let last = overview.panes.len() - 1;
+        let hovered = self.hovered().filter(|id| *id != self.focus);
+        let flash = self.flash.and_then(|(id, start)| {
+            let part = start.elapsed().as_secs_f32() / theme::FLASH.as_secs_f32();
+            let pane = overview.panes.iter().find(|(pane, _)| *pane == id)?;
+            (part < 1.0).then_some((pane.1, part))
+        });
+        for (i, (id, rect)) in overview.panes.into_iter().enumerate() {
             let Some(pane) = self.panes.get(&id) else {
                 continue;
             };
             let focused = id == self.focus;
-            let idle = if focused {
+            // With only one there is no need to say which.
+            let idle = if focused && last > 0 {
                 theme::IDLE_FOCUSED
             } else {
                 theme::IDLE
@@ -619,35 +716,98 @@ impl State {
                 Status::Working => {
                     pulsing = true;
                     let color = pane.info.agent.map_or(theme::WORKING, |agent| agent.color);
-                    theme::blend(theme::IDLE, color, 0.25 + 0.75 * glow)
+                    let strength = if focused { theme::FOCUSED_GLOW } else { 1.0 };
+                    theme::blend(idle, color, (0.25 + 0.75 * glow) * strength)
                 }
             };
-            let h = self.points(if focused {
-                theme::OVERVIEW_FOCUSED
-            } else {
-                theme::OVERVIEW_PANE
-            });
-            // Half of the gap on each side, but never so much that nothing is left.
-            let inset = (gap / 2.0).min(rect.w / 4.0);
+            let color = match hovered {
+                Some(pane) if pane == id => {
+                    theme::blend(color, theme::FOREGROUND, theme::OVERVIEW_HOVER)
+                }
+                _ => color,
+            };
+            let left = rect.x.round() + if i == 0 { 0.0 } else { half_gap };
+            let right = (rect.x + rect.w).round() - if i == last { 0.0 } else { half_gap };
             let bar = Rect {
-                x: rect.x + inset,
-                w: rect.w - 2.0 * inset,
-                ..middle(rect, h)
+                x: left,
+                w: (right - left).max(1.0),
+                ..rect
             };
-            self.renderer.card(bar, h.min(bar.w) / 2.0, color);
+            self.renderer.fill(bar, color);
         }
-        if let Some(window) = overview.window {
-            let (reach, radius) = (gap / 2.0, self.points(theme::OVERVIEW_FRAME_RADIUS));
-            let frame = Rect {
-                x: (window.x - reach).round(),
-                w: (window.w + 2.0 * reach).round(),
-                ..middle(window, self.points(theme::OVERVIEW_FRAME))
-            };
-            let width = self.points(1.0).max(1.0);
+
+        let strength = self.frame_strength();
+        if let Some(window) = overview.window
+            && strength > 0.0
+        {
+            let radius = self.points(theme::OVERVIEW_FRAME_RADIUS);
+            let line = self.points(theme::OVERVIEW_FRAME_LINE);
             self.renderer
-                .outline(frame, radius, width, theme::OVERVIEW_OUTLINE);
+                .veil(window, radius, None, strength * theme::OVERVIEW_TINT);
+            self.renderer
+                .veil(window, radius, Some(line), strength * theme::OVERVIEW_FRAME);
+
+            // The stretch that an edge will slide over by itself when the swipe ends.
+            if let Some(to) = self.settling()
+                && let Some(goal) = self.overview_at(to).window
+            {
+                let [left, right] = self.strip.lined_up(to, &self.frame());
+                let edges = [
+                    (left, window.x, goal.x),
+                    (right, window.x + window.w, goal.x + goal.w),
+                ];
+                for (_, from, to) in edges.into_iter().filter(|(lines_up, ..)| *lines_up) {
+                    let stretch = Rect {
+                        x: from.min(to),
+                        w: (to - from).abs(),
+                        ..window
+                    };
+                    self.renderer.tint(stretch, theme::OVERVIEW_SETTLING);
+                }
+            }
         }
-        (pulsing && !self.covered).then(|| Instant::now() + theme::PULSE_STEP)
+
+        if let Some((pane, part)) = flash {
+            self.draw_flash(pane, part);
+        } else {
+            self.flash = None;
+        }
+
+        let now = Instant::now();
+        let flashing = flash.map(|_| now + theme::FRAME);
+        let pulse = (pulsing && !self.covered).then(|| now + theme::PULSE_STEP);
+        let fading = self.swiped.filter(|_| strength > 0.0 && !self.swiping);
+        let fading = fading.map(|at| (at + theme::OVERVIEW_HOLD).max(now + theme::FRAME));
+        pulse.into_iter().chain(fading).chain(flashing).min()
+    }
+
+    /// Light that gets brighter, and then grows out of a pane in the overview as it fades.
+    fn draw_flash(&mut self, pane: Rect, part: f32) {
+        let rise = (part / theme::FLASH_RISE).min(1.0);
+        let fall = ((part - theme::FLASH_RISE) / (1.0 - theme::FLASH_RISE)).max(0.0);
+        let grown = self.points(theme::FLASH_GROWTH) * (1.0 - (1.0 - fall).powi(2));
+        let light = Rect {
+            x: pane.x - grown,
+            y: pane.y - grown,
+            w: pane.w + 2.0 * grown,
+            h: pane.h + 2.0 * grown,
+        };
+        let radius = self.points(theme::OVERVIEW_FRAME_RADIUS) + grown;
+        let strength = theme::FLASH_STRENGTH * rise * (1.0 - fall).powi(2);
+        self.renderer.veil(light, radius, None, strength);
+    }
+
+    /// How much of the sliding window there is to see in the overview: all during a swipe, and
+    /// nothing once that has been over for a while.
+    fn frame_strength(&self) -> f32 {
+        if self.swiping {
+            return 1.0;
+        }
+        let Some(at) = self.swiped else {
+            return 0.0;
+        };
+        let still = at.elapsed().saturating_sub(theme::OVERVIEW_HOLD);
+        (1.0 - still.as_secs_f32() / theme::OVERVIEW_FADE.as_secs_f32()).max(0.0)
     }
 
     /// Tell the focused program it gained or lost focus, if it asked to know.
@@ -757,6 +917,10 @@ impl State {
                 ElementState::Pressed => self.mouse_pressed(button),
                 ElementState::Released => self.mouse_released(button),
             },
+            WindowEvent::CursorLeft { .. } => {
+                self.mouse.inside = false;
+                self.window.request_redraw();
+            }
             WindowEvent::MouseWheel { delta, phase, .. } => self.scrolled(delta, phase),
             _ => {}
         }
@@ -817,11 +981,19 @@ impl State {
         for divider in &self.arrangement.dividers {
             self.renderer.divider(*divider, fade.min(divider.h));
         }
+        let header = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.window.inner_size().width as f32,
+            h: self.frame().area.y,
+        };
+        self.renderer.fill(header, theme::HEADER);
+        // What falls from the time passes behind the overview.
+        self.draw_clock();
         let pulse = self.draw_overview();
         if let Some(next) = self.next_swap().into_iter().chain(pulse).min() {
             self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
         }
-        self.draw_clock();
         self.window.pre_present_notify();
         if !self.renderer.present() || sliding {
             self.window.request_redraw();
@@ -870,7 +1042,6 @@ impl State {
 
     /// When to draw the next letter of any text that is changing.
     fn next_swap(&self) -> Option<Instant> {
-        let clock = self.clock.width().max(self.old_clock.width());
         let panes = self.panes.values().filter_map(|pane| {
             let length = |info: &Info| {
                 let branch = info.branch.as_deref().unwrap_or_default();
@@ -879,7 +1050,7 @@ impl State {
             let length = length(&pane.info).max(length(&pane.old_info));
             pane.info_swap.next(length)
         });
-        let clock = self.clock_swap.next(clock);
+        let clock = self.clock_rain.next(&self.old_clock, &self.clock);
         panes.chain(clock).min()
     }
 
@@ -1034,7 +1205,7 @@ impl State {
             if button == MouseButton::Left
                 && let Some(id) = self.overview().at(x)
             {
-                self.set_focus(id);
+                self.overview_clicked(id);
             }
             return;
         }
@@ -1090,8 +1261,45 @@ impl State {
         self.window.request_redraw();
     }
 
+    /// One click goes to a pane, and two make it fill the window or go back to what it was.
+    fn overview_clicked(&mut self, id: PaneId) {
+        let now = Instant::now();
+        let last = self.mouse.overview_click.take();
+        if let Some((time, pane, went)) = last
+            && pane == id
+            && now - time < MULTI_CLICK
+        {
+            if self.strip.len() > 1 {
+                self.flash = Some((id, now));
+                self.window.request_redraw();
+            }
+            // One that already fills the window was only being gone to.
+            if !(went && self.strip.is_full(id, &self.frame())) {
+                self.toggle_full(id);
+            }
+            return;
+        }
+        let elsewhere = id != self.focus;
+        let moved = self.set_focus(id);
+        self.mouse.overview_click = Some((now, id, elsewhere || moved));
+    }
+
+    /// The pane under the mouse in the overview.
+    fn hovered(&self) -> Option<PaneId> {
+        let mouse = &self.mouse;
+        let row = self.points(theme::TOP_BAR)..self.frame().area.y;
+        let over = mouse.inside && mouse.drag.is_none() && mouse.resize.is_none();
+        let over = over && row.contains(&mouse.y);
+        over.then(|| self.overview().at(mouse.x)).flatten()
+    }
+
     fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
+        let hovered = self.hovered();
+        self.mouse.inside = true;
         (self.mouse.x, self.mouse.y) = (position.x as f32, position.y as f32);
+        if self.hovered() != hovered {
+            self.window.request_redraw();
+        }
 
         if let Some(resize) = self.mouse.resize {
             let frame = self.frame();
@@ -1203,7 +1411,12 @@ impl State {
         if self.mouse.sideways == Some(true) {
             if self.mouse.resize.is_none() && self.mouse.drag.is_none() {
                 self.slide = None;
+                self.swiping = true;
                 self.scroll_to(self.strip.scroll - x);
+                // A mouse wheel doesn't say when it stops.
+                let over =
+                    phase == TouchPhase::Ended || matches!(delta, MouseScrollDelta::LineDelta(..));
+                self.settle_due = over.then(|| Instant::now() + theme::SETTLE_DELAY);
             }
             return;
         }

@@ -39,14 +39,6 @@ impl Swap {
         self.mix(pad(from), &pad(to), self.done())
     }
 
-    /// What to show now, for texts that end in the same place.
-    pub fn right_aligned(&self, from: &str, to: &str) -> String {
-        let length = from.chars().count().max(to.chars().count());
-        let pad = |text: &str| format!("{text:>length$}").chars().collect::<Vec<_>>();
-        let text = self.mix(pad(from), &pad(to), self.done());
-        text.into_iter().collect::<String>().trim_start().into()
-    }
-
     /// Change `count` of the letters in `text` that differ from `target`.
     fn mix<T: Copy + PartialEq>(&self, mut text: Vec<T>, target: &[T], count: usize) -> Vec<T> {
         let mut differ: Vec<usize> = (0..text.len()).filter(|i| text[*i] != target[*i]).collect();
@@ -79,9 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn texts_line_up_on_their_side() {
+    fn texts_line_up_on_the_left() {
         let swap = Swap::start();
         assert_eq!(swap.left_aligned(&[1, 2], &[1, 2, 3], 0), [1, 2, 0]);
-        assert_eq!(swap.right_aligned("to", "a to"), "to");
     }
 }

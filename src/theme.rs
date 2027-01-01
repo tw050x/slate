@@ -30,18 +30,36 @@ pub const BOX_RADIUS: f32 = WINDOW_RADIUS - (PADDING - BOX_PADDING);
 /// Empty strip along the top of the window that holds the traffic lights and drags it, in points.
 /// Matches the system title bar height.
 pub const TOP_BAR: f32 = 32.0;
+/// Space at the right of the top bar, in points. The same as macOS leaves beside the traffic
+/// lights.
+pub const HEADER_MARGIN: f32 = 9.0;
 /// Left end of the top bar, where the traffic lights are, in points.
 pub const LIGHTS_WIDTH: f32 = 80.0;
 /// The row below the top bar that shows the whole strip, in points.
-pub const OVERVIEW_ROW: f32 = 20.0;
-/// Height of a pane in the overview, and of the focused one, in points.
-pub const OVERVIEW_PANE: f32 = 4.0;
-pub const OVERVIEW_FOCUSED: f32 = 8.0;
+pub const OVERVIEW_ROW: f32 = 12.0;
 /// Space between panes in the overview, in points.
-pub const OVERVIEW_GAP: f32 = 3.0;
-/// The outline around the panes that are in view, in points.
-pub const OVERVIEW_FRAME: f32 = 16.0;
-pub const OVERVIEW_FRAME_RADIUS: f32 = 5.0;
+pub const OVERVIEW_GAP: f32 = 2.0;
+/// The window that slides over the overview, in points.
+pub const OVERVIEW_FRAME_RADIUS: f32 = 3.0;
+pub const OVERVIEW_FRAME_LINE: f32 = 1.5;
+/// How strongly it shows, from 0 to 1: its border, what is inside, and how far it is about to slide
+/// by itself to line up.
+pub const OVERVIEW_FRAME: f32 = 0.45;
+pub const OVERVIEW_TINT: f32 = 0.1;
+pub const OVERVIEW_SETTLING: f32 = 0.8;
+/// How long it stays once the strip is still, and then takes to fade away.
+pub const OVERVIEW_HOLD: Duration = Duration::from_millis(500);
+pub const OVERVIEW_FADE: Duration = Duration::from_millis(300);
+/// How much lighter a pane in the overview gets under the mouse, from 0 to 1.
+pub const OVERVIEW_HOVER: f32 = 0.14;
+/// The flash when one is double clicked: how long it takes, the part of that in which it gets
+/// brighter, how bright that is from 0 to 1, and how far it grows on every side, in points.
+pub const FLASH: Duration = Duration::from_millis(450);
+pub const FLASH_RISE: f32 = 0.2;
+pub const FLASH_STRENGTH: f32 = 0.6;
+pub const FLASH_GROWTH: f32 = 12.0;
+/// How often things that fade are redrawn.
+pub const FRAME: Duration = Duration::from_millis(16);
 /// How long a working pane takes to glow and fade again, and how often that is redrawn.
 pub const PULSE: Duration = Duration::from_millis(1600);
 pub const PULSE_STEP: Duration = Duration::from_millis(66);
@@ -53,17 +71,24 @@ pub const NEW_PANE_COLUMNS: usize = 80;
 pub const MIN_PANE_WIDTH: f32 = 160.0;
 /// How close to the line between panes the mouse has to be to drag it, in points.
 pub const DIVIDER_REACH: f32 = 4.0;
+/// How close a pane has to stop to the edge of the window for the strip to slide the rest of the
+/// way, in points.
+pub const SETTLE_REACH: f32 = 48.0;
+/// How long after a swipe it does so. Long enough to tell that the strip isn't about to coast.
+pub const SETTLE_DELAY: Duration = Duration::from_millis(80);
 /// How long the panes take to slide to the one you go to.
 pub const SLIDE: Duration = Duration::from_millis(220);
 /// Thickness of the line between panes, in points.
 pub const DIVIDER: f32 = 1.0;
 /// How far a line between panes takes to fade in below the top bar, in points.
 pub const DIVIDER_FADE: f32 = 64.0;
-/// How long each letter takes when the clock or a folder changes.
+/// How long each letter takes when a folder changes.
 pub const SWAP_STEP: Duration = Duration::from_millis(12);
 pub const SCROLLBACK: usize = 10_000;
 
 pub const BACKGROUND: Rgb = rgb(0x121416);
+/// Behind the top bar and the overview.
+pub const HEADER: Rgb = rgb(0x1a1d20);
 pub const FOREGROUND: Rgb = rgb(0xdfe2e6);
 pub const CURSOR: Rgb = rgb(0xc5cad0);
 /// Behind submitted commands.
@@ -79,13 +104,24 @@ pub const INACTIVE_FADE: f32 = 0.45;
 pub const SELECTION: Rgb = rgb(0x3a4047);
 pub const DIVIDER_COLOR: Rgb = rgb(0x2e3237);
 /// Panes in the overview with nothing going on.
-pub const IDLE: Rgb = rgb(0x3a4047);
-pub const IDLE_FOCUSED: Rgb = INFO;
+pub const IDLE: Rgb = rgb(0x282c31);
+/// The focused one of several.
+pub const IDLE_FOCUSED: Rgb = rgb(0x3a4047);
 /// Panes whose work has finished since they were last looked at.
 pub const FINISHED: Rgb = ANSI[2];
 /// Panes that are working, when it isn't an agent with a colour of its own.
 pub const WORKING: Rgb = ANSI[4];
-pub const OVERVIEW_OUTLINE: Rgb = rgb(0x565e67);
+/// Letters of the time while they are changing.
+pub const SCRAMBLED: Rgb = rgb(0xb5f2c9);
+/// How brightly letters start to fall from the time when it changes, from 0 to 1.
+pub const RAIN: f32 = 0.8;
+/// How far they fall, in rows that stay within the overview, and the height of a row in points.
+pub const RAIN_ROWS: usize = 2;
+pub const RAIN_ROW: f32 = 9.5;
+pub const RAIN_FRAME: Duration = Duration::from_millis(33);
+/// How strongly the focused pane glows while it works, next to 1 for the others. You are already
+/// looking at it.
+pub const FOCUSED_GLOW: f32 = 0.45;
 
 /// An AI agent, which gets a pane to itself while it runs.
 #[derive(Debug, PartialEq)]

@@ -311,14 +311,31 @@ impl Renderer {
         });
     }
 
-    /// The card behind a submitted command, or a pane in the overview.
+    /// The card behind a submitted command.
     pub fn card(&mut self, rect: Rect, radius: f32, color: Rgb) {
         // A border thick enough to leave no hole.
         self.rounded(rect, radius, rect.w.max(rect.h), color);
     }
 
-    pub fn outline(&mut self, rect: Rect, radius: f32, width: f32, color: Rgb) {
-        self.rounded(rect, radius, width, color);
+    pub fn fill(&mut self, rect: Rect, color: Rgb) {
+        self.quads
+            .push(solid([rect.x, rect.y], [rect.w, rect.h], color));
+    }
+
+    /// A see-through light layer, or only its border.
+    pub fn veil(&mut self, rect: Rect, radius: f32, border: Option<f32>, strength: f32) {
+        let border = border.unwrap_or(rect.w.max(rect.h));
+        self.rounded(rect, radius, border, theme::FOREGROUND);
+        if let Some(quad) = self.quads.last_mut() {
+            quad.color[3] = (strength * 255.0).round() as u8;
+        }
+    }
+
+    /// A see-through light rectangle.
+    pub fn tint(&mut self, rect: Rect, strength: f32) {
+        let mut quad = solid([rect.x, rect.y], [rect.w, rect.h], theme::FOREGROUND);
+        quad.color[3] = (strength * 255.0).round() as u8;
+        self.quads.push(quad);
     }
 
     fn rounded(&mut self, rect: Rect, radius: f32, border: f32, color: Rgb) {
@@ -504,9 +521,13 @@ impl Renderer {
         self.text_line(text, pos, color, false);
     }
 
-    /// Like `label`, in small text on the same baseline.
-    pub fn small_label(&mut self, text: &str, pos: [f32; 2], color: Rgb) {
+    /// Like `label`, in small text on the same baseline, and see-through if `strength` is below 1.
+    pub fn small_label(&mut self, text: &str, pos: [f32; 2], color: Rgb, strength: f32) {
+        let start = self.quads.len();
         self.text_line(text, pos, color, true);
+        for quad in &mut self.quads[start..] {
+            quad.color[3] = (strength * 255.0).round() as u8;
+        }
     }
 
     fn text_line(&mut self, text: &str, mut pos: [f32; 2], color: Rgb, small: bool) {

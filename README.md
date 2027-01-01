@@ -46,7 +46,7 @@ Many agent? Put rock next to rock. Row of rock get long. Longer than cave? Is fi
 | line between rock | grab, pull. One rock fat, other rock thin |
 | `⇧↩` | more scratch, no send yet |
 
-Line on top is all rock, but small. Poke line, go to rock.
+Line on top is all rock, but small. Poke line, go to rock. Poke two time, rock get BIG. Poke two time more, rock small again.
 
 - Line glow: agent work. You sit.
 - Line green: agent done. Or agent have question. You go look.

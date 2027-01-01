@@ -33,6 +33,19 @@ struct Column {
     pane: PaneId,
     /// How much of the window it takes up, so that it keeps in proportion to it.
     share: f32,
+    /// What to go back to after filling the window: its share, and how far its left edge was from
+    /// that of the window, also as a share.
+    before: Option<(f32, f32)>,
+}
+
+impl Column {
+    fn new(pane: PaneId, share: f32) -> Self {
+        Column {
+            pane,
+            share,
+            before: None,
+        }
+    }
 }
 
 impl Frame {
@@ -95,7 +108,7 @@ pub struct Resize {
 impl Strip {
     pub fn new(pane: PaneId, share: f32) -> Self {
         Strip {
-            columns: vec![Column { pane, share }],
+            columns: vec![Column::new(pane, share)],
             scroll: 0.0,
         }
     }
@@ -119,7 +132,7 @@ impl Strip {
             only.share = share;
         }
         let index = self.index(pane).map_or(self.len(), |index| index + 1);
-        self.columns.insert(index, Column { pane: new, share });
+        self.columns.insert(index, Column::new(new, share));
     }
 
     /// Returns the pane to go to instead: the one that takes its place, or else the one before.
@@ -159,8 +172,8 @@ impl Strip {
         out
     }
 
-    /// Draw the strip small enough to exactly fill `bar`.
-    pub fn overview(&self, frame: &Frame, bar: Rect) -> Overview {
+    /// Draw the strip small enough to exactly fill `bar`, with the window `scroll` along it.
+    pub fn overview(&self, scroll: f32, frame: &Frame, bar: Rect) -> Overview {
         let whole = length(&self.widths(frame), frame);
         let scale = bar.w / whole;
         let place = |x: f32, w: f32| Rect {
@@ -174,7 +187,7 @@ impl Strip {
                 .iter()
                 .map(|(id, r)| (*id, place(r.x - frame.area.x + self.scroll, r.w)))
                 .collect(),
-            window: (whole > frame.area.w).then(|| place(self.scroll, frame.area.w)),
+            window: (whole > frame.area.w).then(|| place(scroll, frame.area.w)),
         }
     }
 
@@ -182,6 +195,39 @@ impl Strip {
     pub fn clamp(&self, scroll: f32, frame: &Frame) -> f32 {
         let end = length(&self.widths(frame), frame) - frame.area.w;
         scroll.min(end).max(0.0)
+    }
+
+    /// Where to come to rest near `scroll`: at the closest place within `reach` where a pane lines
+    /// up with the side of the window it is next to, if there is one. That is where it already is if
+    /// one lines up there, so that lining up one pane never undoes another.
+    pub fn settle(&self, scroll: f32, reach: f32, frame: &Frame) -> Option<f32> {
+        let mut nearest = None;
+        let mut best = reach;
+        let mut left = 0.0;
+        for width in self.widths(frame) {
+            for place in [left, left + width - frame.area.w] {
+                let away = (place - scroll).abs();
+                // Out of bounds is where the strip ends before the pane could line up.
+                let closer = away < best || nearest.is_none() && away <= best;
+                if closer && self.clamp(place, frame) == place {
+                    (nearest, best) = (Some(place), away);
+                }
+            }
+            left += width + frame.divider;
+        }
+        nearest
+    }
+
+    /// Whether a pane lines up with the left and the right side of the window at `scroll`.
+    pub fn lined_up(&self, scroll: f32, frame: &Frame) -> [bool; 2] {
+        let mut sides = [false; 2];
+        let mut left = 0.0;
+        for width in self.widths(frame) {
+            sides[0] |= left == scroll;
+            sides[1] |= left + width - frame.area.w == scroll;
+            left += width + frame.divider;
+        }
+        sides
     }
 
     /// The least scrolling from `scroll` that brings all of `pane` into view.
@@ -193,6 +239,35 @@ impl Strip {
         let left = widths[..index].iter().map(|w| w + frame.divider).sum();
         let right = left + widths[index] - frame.area.w;
         self.clamp(scroll.max(right).min(left), frame)
+    }
+
+    /// Whether a pane is as wide as the window by its own share, not because it is the last one.
+    pub fn is_full(&self, pane: PaneId, frame: &Frame) -> bool {
+        let column = self.index(pane).map(|index| self.columns[index]);
+        column.is_some_and(|column| frame.width(column.share) >= frame.area.w)
+    }
+
+    /// Make a pane as wide as the window, or what it was before that, which is `share` if it has
+    /// never been anything else. Returns where to scroll to from `scroll`.
+    pub fn toggle_full(&mut self, pane: PaneId, share: f32, scroll: f32, frame: &Frame) -> f32 {
+        let Some(index) = self.index(pane).filter(|_| self.len() > 1) else {
+            return scroll;
+        };
+        let widths = self.widths(frame);
+        let left: f32 = widths[..index].iter().map(|w| w + frame.divider).sum();
+        let whole = frame.area.w + frame.divider;
+        let full = self.is_full(pane, frame);
+        let column = &mut self.columns[index];
+        let scroll = if full {
+            let (share, place) = column.before.take().unwrap_or((share, 0.0));
+            column.share = share;
+            left - place * whole
+        } else {
+            column.before = Some((column.share, (left - scroll) / whole));
+            column.share = 1.0;
+            left
+        };
+        self.reveal(pane, self.clamp(scroll, frame), frame)
     }
 
     /// Start dragging the line to the right of the pane at index `left`.
@@ -260,10 +335,9 @@ mod tests {
     };
 
     fn strip(widths: &[f32]) -> Strip {
-        let columns = (1..).zip(widths).map(|(pane, width)| Column {
-            pane,
-            share: FRAME.share(*width),
-        });
+        let columns = (1..)
+            .zip(widths)
+            .map(|(pane, width)| Column::new(pane, FRAME.share(*width)));
         Strip {
             columns: columns.collect(),
             scroll: 0.0,
@@ -339,6 +413,70 @@ mod tests {
     }
 
     #[test]
+    fn settles_once_on_the_nearest_edge() {
+        // Left edges at 0, 602 and 1204, and right edges at the window's at 202 and 804.
+        let wide = strip(&[600.0, 600.0, 600.0]);
+        assert_eq!(wide.settle(580.0, 50.0, &FRAME), Some(602.0));
+        assert_eq!(wide.settle(640.0, 50.0, &FRAME), Some(602.0));
+        assert_eq!(wide.settle(230.0, 50.0, &FRAME), Some(202.0));
+        assert_eq!(wide.settle(30.0, 50.0, &FRAME), Some(0.0));
+        assert_eq!(wide.settle(780.0, 50.0, &FRAME), Some(804.0));
+        // Nothing near.
+        assert_eq!(wide.settle(400.0, 50.0, &FRAME), None);
+
+        assert_eq!(wide.lined_up(602.0, &FRAME), [true, false]);
+        assert_eq!(wide.lined_up(202.0, &FRAME), [false, true]);
+        assert_eq!(wide.lined_up(400.0, &FRAME), [false, false]);
+
+        // As wide as the window, so both edges line up at once.
+        let full = strip(&[1000.0, 1000.0, 1000.0]);
+        assert_eq!(full.settle(970.0, 50.0, &FRAME), Some(1002.0));
+        assert_eq!(full.settle(1040.0, 50.0, &FRAME), Some(1002.0));
+        assert_eq!(full.lined_up(1002.0, &FRAME), [true, true]);
+
+        // Edges close together pull different ways. Wherever it settles, it stays.
+        let uneven = strip(&[400.0, 620.0, 590.0, 980.0]);
+        for scroll in 0..1600 {
+            let Some(once) = uneven.settle(scroll as f32, 50.0, &FRAME) else {
+                continue;
+            };
+            assert!((once - scroll as f32).abs() <= 50.0);
+            assert_eq!(uneven.settle(once, 50.0, &FRAME), Some(once), "{scroll}");
+        }
+    }
+
+    #[test]
+    fn fills_the_window_and_goes_back() {
+        let mut strip = strip(&[600.0, 600.0, 600.0]);
+        assert!(!strip.is_full(2, &FRAME));
+        // Seen from 300 along, the second pane is 302 from the left.
+        assert_eq!(strip.toggle_full(2, 0.5, 300.0, &FRAME), 602.0);
+        assert!(strip.is_full(2, &FRAME));
+        assert_eq!(
+            places(&strip),
+            [(0.0, 600.0), (602.0, 1000.0), (1604.0, 600.0)]
+        );
+        // Back to the same place, wherever the strip has been since.
+        assert_eq!(strip.toggle_full(2, 0.5, 1204.0, &FRAME), 300.0);
+        assert_eq!(
+            places(&strip),
+            [(0.0, 600.0), (602.0, 600.0), (1204.0, 600.0)]
+        );
+
+        // The last one leaves no space after it.
+        assert_eq!(strip.toggle_full(3, 0.5, 804.0, &FRAME), 1204.0);
+        assert_eq!(strip.toggle_full(3, 0.5, 1204.0, &FRAME), 804.0);
+
+        // One that was never narrower gets the share it is given, and one alone stays.
+        let mut wide = self::strip(&[1000.0, 600.0]);
+        wide.toggle_full(1, FRAME.share(499.0), 0.0, &FRAME);
+        assert_eq!(places(&wide), [(0.0, 499.0), (501.0, 600.0)]);
+        let mut alone = Strip::new(1, 0.6);
+        assert_eq!(alone.toggle_full(1, 0.5, 0.0, &FRAME), 0.0);
+        assert!(!alone.is_full(1, &FRAME));
+    }
+
+    #[test]
     fn removing_goes_to_a_neighbour() {
         let mut strip = strip(&[600.0, 600.0, 600.0]);
         assert_eq!(strip.remove(2), Some(3));
@@ -397,7 +535,7 @@ mod tests {
         };
         let mut strip = strip(&[600.0, 598.0, 798.0]);
         strip.scroll = 500.0;
-        let overview = strip.overview(&FRAME, bar);
+        let overview = strip.overview(500.0, &FRAME, bar);
         assert_eq!(
             places(&overview),
             [(50.0, 60.0), (110.0, 60.0), (170.0, 80.0)]
@@ -411,7 +549,7 @@ mod tests {
         assert_eq!(overview.at(260.0), None);
 
         // One pane fills it too, and being all in view needs no outline.
-        let overview = Strip::new(1, 0.6).overview(&FRAME, bar);
+        let overview = Strip::new(1, 0.6).overview(0.0, &FRAME, bar);
         assert_eq!(places(&overview), [(50.0, 200.0)]);
         assert_eq!(overview.window, None);
     }

@@ -13,7 +13,10 @@ const LEAD_IN = 1300;
 const LEAD_OUT = 2600;
 const ARRIVE = 900; // from starting to slide to starting to type
 const FADE = 450; // at the very end
-const SWAP = 14; // ms a letter, when the time changes
+// When the time changes, as in src/rain.rs: letters start within SPREAD and scramble for a while,
+// and what falls from them takes FALL a row and fades over TRAIL.
+const [SPREAD, SCRAMBLE, FALL, TRAIL, FLICKER, ROWS] = [500, 380, 80, 620, 70, 2];
+const CODE = [...'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾅﾆﾇﾈﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾗﾘﾙﾚﾛﾜﾝ012345789:=*+<>'];
 const NOTICEABLE = 500; // how long work has to take before the overview shows it, as in src/activity.rs
 
 // What each agent's column pulses in, as in src/theme.rs, and the prompt it has of its own.
@@ -120,23 +123,6 @@ function time() {
   return inWords(language, now.getHours(), now.getMinutes());
 }
 
-// Change a text one letter at a time, in a random order, as src/swap.rs does.
-function change(node, to, right) {
-  clearInterval(node.swap);
-  if (still) return void (node.textContent = to);
-  const length = Math.max(node.textContent.length, to.length);
-  const pad = (text) => [...(right ? text.padStart(length) : text.padEnd(length))];
-  const letters = pad(node.textContent);
-  const target = pad(to);
-  const left = letters.map((_, i) => i).filter((i) => letters[i] !== target[i]);
-  node.swap = setInterval(() => {
-    const [i] = left.splice(Math.floor(Math.random() * left.length), 1);
-    if (i !== undefined) letters[i] = target[i];
-    node.textContent = left.length ? letters.join('') : to;
-    if (!left.length) clearInterval(node.swap);
-  }, SWAP);
-}
-
 function line(content) {
   if (typeof content === 'string') return element('div', 'line', content);
   return element('div', 'line', ...content.map(([text, color]) => element('span', color, text)));
@@ -204,12 +190,12 @@ class Column {
 
 const columns = COLUMNS.map((column) => new Column(column));
 const clock = element('span', 'clock', time());
+const rain = element('div', 'rain');
 const strip = element('div', 'strip', ...columns.map((column) => column.node));
-const view = element('b');
-const overview = element('div', 'overview', ...columns.map((column) => column.bar), view);
+const overview = element('div', 'overview', ...columns.map((column) => column.bar));
 const lights = element('span', 'lights', element('i'), element('i'), element('i'));
 document.getElementById('stage').append(
-  element('div', 'window', element('div', 'bar', lights, clock), overview, element('div', 'panes', strip)));
+  element('div', 'window', element('div', 'bar', lights, clock), rain, overview, element('div', 'panes', strip)));
 
 // Slide no further than it takes to see all of a column, as the app does.
 let shown = columns[LAMP];
@@ -221,8 +207,6 @@ function reveal(column) {
   scroll = Math.max(0, Math.min(Math.max(scroll, left + offsetWidth - width), left, whole - width));
   strip.style.transform = `translateX(${-scroll}px)`;
   columns.forEach(({ node, bar }) => (bar.style.flexGrow = node.offsetWidth));
-  view.style.left = `calc(${(scroll / whole) * 100}% - 1.5px)`;
-  view.style.width = `calc(${(width / whole) * 100}% + 3px)`;
 }
 
 // Work out in advance when everything happens, which also says how long each stop lasts.
@@ -352,9 +336,41 @@ new ResizeObserver(() => {
 if (still) dots[0].button.click();
 else requestAnimationFrame(frame);
 
+// Change the time into the next one, a letter at a time, while code rains from it behind the overview.
+function change(to) {
+  clearInterval(clock.timer);
+  rain.replaceChildren();
+  const from = clock.textContent;
+  clock.textContent = to;
+  if (still) return;
+  const length = Math.max(from.length, to.length);
+  const [old, target] = [[...from.padStart(length)], [...to.padStart(length)]];
+  const any = () => CODE[Math.floor(Math.random() * CODE.length)];
+  const begin = old.map((letter, i) => (letter === target[i] ? Infinity : Math.random() * SPREAD));
+  const drops = begin.flatMap((at, i) => (at === Infinity ? [] : Array.from({ length: ROWS }, (_, row) => {
+    const drop = element('span', '', any());
+    drop.style.cssText = `right: ${length - 1 - i}ch; top: ${row * 9.5}px; animation: fall ${TRAIL}ms linear ${at + (row + 1) * FALL}ms both`;
+    return drop;
+  })));
+  rain.append(...drops);
+  const start = performance.now();
+  clock.timer = setInterval(() => {
+    const now = performance.now() - start;
+    for (const drop of drops) drop.textContent = any();
+    clock.replaceChildren(...target.map((letter, i) => {
+      if (begin[i] === Infinity || now >= begin[i] + SCRAMBLE) return letter;
+      return now < begin[i] ? old[i] : element('b', '', any());
+    }));
+    if (now < SPREAD + ROWS * FALL + TRAIL) return;
+    clearInterval(clock.timer);
+    rain.replaceChildren();
+    clock.textContent = to;
+  }, FLICKER);
+}
+
 let said = time();
 setInterval(() => {
   if (said === time()) return;
   said = time();
-  change(clock, said, true);
+  change(said);
 }, 1000);
