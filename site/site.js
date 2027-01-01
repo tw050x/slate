@@ -10,55 +10,70 @@ const LEAD_IN = 1300;
 const LEAD_OUT = 1900;
 const SWAP = 14; // ms a letter, when a name or the time changes
 
+// A radio signal: static, then what it says, a letter at a time.
+const BARS = '▁▂▃▄▅▆▇█';
+const signal = Array.from({ length: 22 }, (_, t) => [[
+  Array.from({ length: 20 }, (_, x) => {
+    const wave = Math.sin(x * 0.9 + t * 0.8) * Math.sin(x * 0.23 - t * 0.5) + Math.sin(x * 2.7 + t * 1.9) * 0.35;
+    return BARS[Math.min(7, Math.floor(Math.abs(wave) * 7))];
+  }).join(''), 'cyan']]);
+const MESSAGE = 'i see your light';
+const decoded = [...MESSAGE].map((_, i) => [['> ', 'grey'], [MESSAGE.slice(0, i + 1), 'yellow'], ['▒'.repeat(MESSAGE.length - i - 1), 'grey']]);
+
+// A sonar screen: each time the beam comes round, whatever is out there has come closer.
+const TURN = 14;
+const sonar = Array.from({ length: TURN * 5 }, (_, t) => {
+  const beam = (t / TURN) * 2 * Math.PI;
+  const turn = Math.floor((t + TURN - 11) / TURN);
+  const [blipX, blipY] = [[7, -4], [6, -3], [4, -2], [3, -2], [2, -1], [1, 0]][turn];
+  const rows = [];
+  for (let y = -4; y <= 4; y++) {
+    const row = [];
+    for (let x = -9; x <= 9; x++) {
+      const distance = Math.hypot(x / 2, y);
+      const behind = (beam - Math.atan2(y, x / 2) + 4 * Math.PI) % (2 * Math.PI);
+      if (x === 0 && y === 0) row.push(['▮', 'green']);
+      else if (x === blipX && y === blipY) row.push(['●', 'yellow']);
+      else if (distance > 4.3) row.push([' ', '']);
+      else if (behind < 0.45) row.push(['•', 'green']);
+      else row.push(['·', behind < 1.3 ? 'green' : 'grey']);
+    }
+    rows.push(row, [['\n', '']]);
+  }
+  return rows.slice(0, -1).flat();
+});
+
 // Each pane is where it is, and each step is which pane, what is typed and what comes back. Output
-// is lines of text, or of [text, colour] pieces.
+// is lines of text, or of [text, colour] pieces. `frames` are shown one after another in the same
+// place, and `after` waits before a line. Something left `running` doesn't hold up the next step.
 const SLIDES = [
   {
     panes: [['~/lighthouse', 'fog']],
     steps: [
-      [0, 'ls', [[['keeper.log  lamp.rs  map.txt  '], ['tides', 'blue']]]],
-      [0, 'tail -3 keeper.log', ['02:14  lamp lit', '02:31  something in the fog', '02:32  it has a light too']],
-      [0, 'git log --oneline -3', [
-        [['c41f09e ', 'yellow'], ['(', 'yellow'], ['HEAD -> ', 'cyan'], ['fog', 'green'], [') ', 'yellow'], ['Keep the lamp on']],
-        [['88d02ab ', 'yellow'], ['Count the blinks']],
-        [['1e7730c ', 'yellow'], ['Nobody else is out here']],
+      [0, 'git blame lamp.rs', [
+        [['3f1c09e ', 'yellow'], ['(you     2026) ', 'grey'], ['lamp.light();']],
+        [['88d02ab ', 'yellow'], ['(you     2026) ', 'grey'], ['lamp.turn();']],
+        [['0000000 ', 'red'], ['(nobody  1899) ', 'grey'], ['lamp.answer();']],
       ]],
+      [0, 'radio --tune 2182kHz | morse --decode', [{ frames: signal, every: 90 }, { frames: decoded, every: 95 }]],
+      [0, 'whois "$(radio --locate)"', [[['54.7°N 9.9°W', 'cyan'], ['  no land, no vessel, no record']]]],
     ],
   },
   {
     layout: 'columns',
-    panes: [['~/lighthouse', 'fog'], ['~/lighthouse', 'fog']],
+    panes: [['~/lighthouse', 'fog'], ['~', '']],
     steps: [
-      [0, 'git diff', [
-        [['--- a/lamp.rs', 'bold']],
-        [['+++ b/lamp.rs', 'bold']],
-        [['@@ -7,3 +7,3 @@', 'cyan']],
-        ' fn signal(lamp: &Lamp) {',
-        [['-    lamp.blink(1);', 'red']],
-        [['+    lamp.blink(3);', 'green']],
-        ' }',
+      [0, 'sonar --watch', [{ frames: sonar, every: 200 }], 'running'],
+      [1, 'ssh the-other-light', [
+        { after: 500, line: 'The host key is not known.' },
+        [['SHA256:', 'grey'], ['it+is+the+same+as+yours', 'yellow']],
+        { after: 900, line: [['Connected.', 'green']] },
       ]],
-      [1, 'cargo run', [
-        [['    Finished', 'green'], [' in 0.41s']],
-        [['     Running', 'green'], [' lighthouse']],
-        'blink', 'blink', 'blink', [['waiting…', 'grey']],
+      [1, 'who', [
+        'you   tty1   tonight',
+        [['you   tty2   1899', 'red']],
       ]],
-      [1, 'tail -1 keeper.log', ['03:07  it blinked back. three times']],
-    ],
-  },
-  {
-    layout: 'columns stacked',
-    panes: [['~/lighthouse', 'fog'], ['~/lighthouse/tides', 'fog'], ['~/lighthouse', 'fog']],
-    steps: [
-      [0, 'cat map.txt', [
-        [['  ~    ~      ~   ~', 'blue']],
-        [['     ~     ~     ', 'blue'], ['?', 'yellow']],
-        [['  ~     ~      ~', 'blue']],
-        [['    /\\', 'grey'], ['    ~     ~', 'blue']],
-        [['   /', 'grey'], ['▮', 'green'], [' \\__', 'grey'], ['   ~', 'blue']],
-      ]],
-      [1, 'cat tonight', ['low water  03:40']],
-      [2, 'git commit -am "Go and see"', ['[fog 7c1d2e4] Go and see', ' 1 file changed, 1 insertion(+)']],
+      [1, 'uptime', ['up 127 years, 2 users']],
     ],
   },
 ];
@@ -113,10 +128,8 @@ class Slide {
       const input = element('div', 'input',
         element('p', '', `${folder}  `, element('span', 'red', branch)),
         element('p', '', '→ ', typed, element('span', 'cursor')));
-      const stacked = layout.includes('stacked');
-      const bottom = !(stacked && i === 1);
-      input.classList.toggle('square-left', !bottom || i > 0);
-      input.classList.toggle('square-right', !bottom || (panes.length > 1 && i === 0));
+      input.classList.toggle('square-left', i > 0);
+      input.classList.toggle('square-right', i < panes.length - 1);
       return { folder, output, typed, node: element('div', 'pane', output, input) };
     });
     const lights = element('span', 'lights', element('i'), element('i'), element('i'));
@@ -131,28 +144,42 @@ class Slide {
   plan(steps) {
     this.events = [];
     let at = LEAD_IN;
+    let end = 0;
     const then = (wait, run) => this.events.push([(at += wait), run]);
-    for (const [index, command, lines] of steps) {
+    for (const [index, command, lines, running] of steps) {
       const pane = this.panes[index];
       then(0, () => this.focus(pane));
       [...command].forEach((letter, i) => {
         const uneven = ((i * 37 + command.length * 11) % 50) - 20; // the same every time round
         then(TYPE + uneven + (letter === ' ' ? 40 : 0), () => pane.typed.append(letter));
       });
-      then(ENTER, () => this.send(pane, command));
-      for (const line of lines) then(LINE, () => pane.output.append(this.line(line)));
+      then(ENTER, () => this.send(pane, command, running));
+      const sent = at;
+      for (const line of lines) {
+        if (line.frames) {
+          const place = this.line('');
+          then(LINE, () => pane.output.append(place));
+          for (const frame of line.frames) then(line.every, () => place.replaceChildren(...this.line(frame).childNodes));
+        } else {
+          then(line.after ?? LINE, () => pane.output.append(this.line(line.line ?? line)));
+        }
+      }
+      end = Math.max(end, at);
+      if (running) at = sent;
       at += READ;
     }
-    this.length = at - READ + LEAD_OUT;
+    this.events.sort(([a], [b]) => a - b);
+    this.length = end + LEAD_OUT;
   }
 
   focus(pane) {
     for (const each of this.panes) each.node.classList.toggle('focus', each === pane);
   }
 
-  send(pane, command) {
+  send(pane, command, running) {
     const now = new Date().toLocaleTimeString('en-GB', { hour12: false });
     pane.typed.textContent = '';
+    pane.node.classList.toggle('running', Boolean(running));
     pane.output.append(element('div', 'sent',
       element('small', '', element('time', '', now), `  ${pane.folder}`), `→ ${command}`));
     change(this.tab, command);
@@ -169,6 +196,7 @@ class Slide {
     this.tab.textContent = this.panes[0].folder.split('/').pop();
     for (const pane of this.panes) {
       pane.output.replaceChildren();
+      pane.node.classList.remove('running');
       pane.typed.textContent = '';
     }
     this.focus(this.panes[0]);

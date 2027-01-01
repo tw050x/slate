@@ -61,10 +61,6 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .panes.columns { grid-template-columns: 1fr 1fr; }
 .pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 6px 6px; }
 .panes.columns .pane + .pane::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: linear-gradient(transparent, var(--divider) 64px); }
-.panes.stacked { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-.panes.stacked .pane:first-child { grid-row: span 2; }
-.panes.stacked .pane:nth-child(3)::before { background: var(--divider); }
-.panes.stacked .pane:nth-child(3) { border-top: 1px solid var(--divider); }
 .output { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: hidden; }
 .output > * { flex: none; }
 .sent { margin: 10px 0; padding: 5px 8px; border-radius: 10px; background: var(--card); overflow-wrap: anywhere; }
@@ -78,6 +74,8 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .input.square-left { border-bottom-left-radius: 0; }
 .input.square-right { border-bottom-right-radius: 0; }
 .cursor { display: inline-block; width: 1ch; height: 1.15em; vertical-align: -0.2em; border: 1px solid var(--cursor); }
+/* There is nowhere to type while something is running. */
+.running .input p:last-child { visibility: hidden; }
 .focus .cursor { background: var(--cursor); }
 .red { color: var(--red); } .green { color: var(--green); } .yellow { color: var(--yellow); }
 .blue { color: var(--blue); } .cyan { color: var(--cyan); } .grey { color: var(--info); } .bold { font-weight: 700; }
