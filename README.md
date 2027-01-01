@@ -47,6 +47,15 @@ Many agent? Put rock next to rock. Row of rock get long. Longer than cave? Is fi
 | line between rock | grab, pull. One rock fat, other rock thin |
 | `⇧↩` | more scratch, no send yet |
 
+Agent have hand too. In rock, agent can say:
+
+| Say | What happen |
+| --- | --- |
+| `slate open "cargo test"` | new rock, do thing |
+| `slate list` | see all rock |
+| `slate wait 2` | sit until rock 2 done |
+| `slate status blocked "Deploy?"` | make line yellow, call you |
+
 Line on top is all rock, but small. Poke line, go to rock. Poke two time, rock get BIG. Poke two time more, rock small again.
 
 - Line glow: agent work. You sit.

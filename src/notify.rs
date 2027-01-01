@@ -79,7 +79,7 @@ pub fn start(proxy: EventLoopProxy<PaneEvent>) {
 
 /// Show a notification for a pane, in place of any it already has. macOS asks the user whether
 /// slate may, the first time.
-pub fn tell(pane: PaneId, title: String, text: String) {
+pub fn tell(pane: PaneId, title: String, folder: String, text: Option<String>) {
     let Some(center) = center() else {
         return;
     };
@@ -89,7 +89,14 @@ pub fn tell(pane: PaneId, title: String, text: String) {
         }
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&title));
-        content.setBody(&NSString::from_str(&text));
+        // A notification without a body isn't shown.
+        match &text {
+            Some(text) => {
+                content.setSubtitle(&NSString::from_str(&folder));
+                content.setBody(&NSString::from_str(text));
+            }
+            None => content.setBody(&NSString::from_str(&folder)),
+        }
         let id = NSString::from_str(&pane.to_string());
         let request =
             UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);

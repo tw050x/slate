@@ -22,6 +22,16 @@ pub struct Info {
 }
 
 impl Info {
+    /// For a terminal that is about to start in a folder.
+    pub fn of_folder(folder: &Path) -> Self {
+        let home = std::env::var_os("HOME");
+        Info {
+            folder: abbreviate(folder, home.as_deref().map(Path::new)),
+            branch: git_branch(folder),
+            agent: None,
+        }
+    }
+
     /// Look up what is running in the foreground of a terminal. `None` if that can't be read,
     /// such as for programs running as root.
     pub fn of_foreground(pty: BorrowedFd, home: Option<&Path>) -> Option<Self> {

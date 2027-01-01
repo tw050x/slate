@@ -56,7 +56,7 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn process_name(pid: libc::pid_t) -> String {
+pub fn process_name(pid: libc::pid_t) -> String {
     let mut name = vec![0; 64];
     // SAFETY: the buffer is valid for the length given.
     let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };

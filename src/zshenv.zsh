@@ -9,6 +9,9 @@ else
 fi
 [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 
+_slate_run=$SLATE_RUN
+unset SLATE_RUN
+
 if [[ -o interactive ]]; then
   # Invisible links tell slate what each line is.
   _slate_end=$'%{\e]8;;\a%}'
@@ -30,6 +33,9 @@ if [[ -o interactive ]]; then
       typeset -g _slate_ready=1
       autoload -Uz add-zle-hook-widget
       add-zle-hook-widget line-finish _slate_line_finish
+      [[ -n $_slate_run ]] && add-zle-hook-widget line-init _slate_line_init
+      # Keep the slate command around when .zshrc sets the path from nothing.
+      [[ -n $SLATE_BIN ]] && (( ! ${path[(Ie)$SLATE_BIN]} )) && path+=($SLATE_BIN)
       # What slate sends for shift+enter.
       zle -N _slate_newline
       local keymap
@@ -40,6 +46,14 @@ if [[ -o interactive ]]; then
   }
 
   _slate_newline() { LBUFFER+=$'\n' }
+
+  # Run what this was opened for, as if it was typed.
+  _slate_line_init() {
+    add-zle-hook-widget -d line-init _slate_line_init
+    BUFFER=$_slate_run
+    unset _slate_run
+    zle accept-line
+  }
 
   # On enter, leave a gap and put the time and folder on a line above the arrow. A long folder
   # loses its start, so that it all fits on one line.
@@ -57,7 +71,7 @@ if [[ -o interactive ]]; then
   # Leave another gap between the command and its output.
   _slate_preexec() {
     _slate_open=0
-    print -rn -- $'\e]8;;slate:end\a \e]8;;\a\n'
+    print -rn -- $'\e]8;;slate:end\a \e]8;;\a\n\e]7501;state=clear:id=slate-starting\a'
   }
 
   autoload -Uz add-zsh-hook

@@ -21,6 +21,13 @@ const LONGEST: usize = 4096;
 /// How many parts of a program can have a state of their own.
 const MOST_RECORDS: usize = 256;
 const PREFIX: &[u8] = b"7501;";
+/// The longest text can be, in base64.
+const LONGEST_TEXT: usize = 2732;
+
+/// Id of what scripts say with the `slate` command, apart from what an agent that runs them says.
+pub const SCRIPT: &str = "slate";
+/// Id of a command that slate itself is about to run. `src/zshenv.zsh` clears it once it does.
+const STARTING: &str = "slate-starting";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -31,34 +38,62 @@ pub enum State {
     Error,
 }
 
+impl State {
+    pub fn named(name: &str) -> Option<State> {
+        Some(match name {
+            "idle" => State::Idle,
+            "working" => State::Working,
+            "done" => State::Done,
+            "blocked" => State::Blocked,
+            "error" => State::Error,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     /// Whether this is understood.
     Query,
-    /// The state of a program, or of the part of it with this id.
-    Report(String, State),
+    /// The state of a program, or of the part of it with this id, and a line about it.
+    Report(String, State, Option<String>),
     /// Forget about the part with this id and those below it, or about everything.
     Clear(String),
 }
 
 /// What a pane's program last said about itself and its parts, the latest at the end.
 #[derive(Debug, Default)]
-pub struct Records(Vec<(String, State)>);
+pub struct Records(Vec<Record>);
+
+#[derive(Debug)]
+pub struct Record {
+    id: String,
+    pub state: State,
+    pub text: Option<String>,
+}
 
 impl Records {
+    /// For a pane that starts with a command to run.
+    pub fn starting() -> Self {
+        let mut records = Records::default();
+        records.apply(Message::Report(STARTING.into(), State::Working, None));
+        records
+    }
+
     pub fn apply(&mut self, message: Message) {
         match message {
             Message::Query => {}
-            Message::Report(id, state) => {
-                self.0.retain(|(other, _)| *other != id);
+            Message::Report(id, state, text) => {
+                self.0.retain(|record| record.id != id);
                 if self.0.len() == MOST_RECORDS {
                     self.0.remove(0);
                 }
-                self.0.push((id, state));
+                self.0.push(Record { id, state, text });
             }
-            Message::Clear(id) => self.0.retain(|(other, _)| {
-                let below = other.strip_prefix(&id).is_some_and(|r| r.starts_with('/'));
-                !id.is_empty() && *other != id && !below
+            Message::Clear(id) => self.0.retain(|record| {
+                let below = record.id.strip_prefix(&id);
+                let below = below.is_some_and(|rest| rest.starts_with('/'));
+                !id.is_empty() && record.id != id && !below
             }),
         }
     }
@@ -66,20 +101,21 @@ impl Records {
     /// The program is gone. What it finished is still there to look at.
     pub fn ended(&mut self) {
         self.0
-            .retain(|(_, state)| matches!(state, State::Done | State::Error));
+            .retain(|record| matches!(record.state, State::Done | State::Error));
     }
 
     /// The user has looked at what was finished.
     pub fn seen(&mut self) {
-        for (_, state) in &mut self.0 {
-            if matches!(state, State::Done | State::Error) {
-                *state = State::Idle;
+        for record in &mut self.0 {
+            if matches!(record.state, State::Done | State::Error) {
+                record.state = State::Idle;
+                record.text = None;
             }
         }
     }
 
-    /// The one state to show for all of it: what needs the user most.
-    pub fn state(&self) -> Option<State> {
+    /// The one to show for all of it: what needs the user most.
+    pub fn first(&self) -> Option<&Record> {
         let states = [
             State::Blocked,
             State::Working,
@@ -87,8 +123,8 @@ impl Records {
             State::Done,
             State::Idle,
         ];
-        let has = |state: &State| self.0.iter().any(|(_, other)| other == state);
-        states.into_iter().find(has)
+        let latest = |state| self.0.iter().rev().find(|record| record.state == state);
+        states.into_iter().find_map(latest)
     }
 }
 
@@ -161,11 +197,12 @@ fn parse(body: &[u8]) -> Option<Message> {
     if body.trim() == "?" {
         return Some(Message::Query);
     }
-    let (mut state, mut id) = ("", "");
+    let (mut state, mut id, mut text) = ("", "", "");
     for (key, value) in body.split(':').filter_map(|pair| pair.split_once('=')) {
         match key.trim() {
             "state" => state = value.trim(),
             "id" => id = value.trim(),
+            "msg" => text = value.trim(),
             _ => {}
         }
     }
@@ -173,16 +210,56 @@ fn parse(body: &[u8]) -> Option<Message> {
         return None;
     }
     let id = id.to_string();
-    let state = match state {
-        "idle" => State::Idle,
-        "working" => State::Working,
-        "done" => State::Done,
-        "blocked" => State::Blocked,
-        "error" => State::Error,
-        "clear" => return Some(Message::Clear(id)),
-        _ => return None,
-    };
-    Some(Message::Report(id, state))
+    if text.len() > LONGEST_TEXT {
+        return None;
+    }
+    let text = String::from_utf8(decode(text)?).ok()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    if state == "clear" {
+        return Some(Message::Clear(id));
+    }
+    Some(Message::Report(id, State::named(state)?, readable(&text)))
+}
+
+/// Text that is safe to show outside the program's own pane: one line, without characters that
+/// can't be seen or that change the direction of others. Nothing if that leaves nothing.
+pub fn readable(text: &str) -> Option<String> {
+    let unseen = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{61c}');
+    let text: String = text.chars().filter(|c| !unseen(c)).collect();
+    let text = text.split(|c: char| c.is_control() || c == ' ');
+    let text = text
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// Standard base64, with or without padding.
+fn decode(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_end_matches('=').as_bytes();
+    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+    for group in text.chunks(4) {
+        let mut bits = 0u32;
+        for byte in group {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            bits = bits << 6 | u32::from(value);
+        }
+        if group.len() == 1 {
+            return None;
+        }
+        bits <<= 6 * (4 - group.len());
+        bytes.extend(&bits.to_be_bytes()[1..group.len()]);
+    }
+    Some(bytes)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -282,8 +359,12 @@ mod tests {
         all
     }
 
+    fn state(records: &Records) -> Option<State> {
+        records.first().map(|record| record.state)
+    }
+
     fn report(id: &str, state: State) -> Message {
-        Message::Report(id.into(), state)
+        Message::Report(id.into(), state, None)
     }
 
     #[test]
@@ -291,7 +372,7 @@ mod tests {
         let output = b"hi\x1b[1m\x1b]7501;state=blocked:kind=permission:app=x:msg=QQ==\x1b\\there\
             \x1b]0;a title\x07\x1b]7501;?\x07\x1b]7501; state = done :id=a/b\x07\x1bc";
         let expected = vec![
-            report("", State::Blocked),
+            Message::Report(String::new(), State::Blocked, Some("A".into())),
             Message::Query,
             report("a/b", State::Done),
             Message::Clear(String::new()),
@@ -310,6 +391,8 @@ mod tests {
             b"\x1b]7501;app=x\x07",
             b"\x1b]7501;state=done:id=a//b\x07",
             b"\x1b]75010;state=done\x07",
+            b"\x1b]7501;state=done:msg=A\x07",
+            b"\x1b]7501;state=done:msg=QQpC\x07",
             b"\x1b]52;c;7501;state=done\x07",
             b"\x1b]7501;state=done\x18\x07",
             b"\x1b]7501;state=done\x1b[0m\x07",
@@ -328,21 +411,38 @@ mod tests {
     #[test]
     fn what_needs_the_user_most_comes_first() {
         let mut records = Records::default();
-        assert_eq!(records.state(), None);
+        assert_eq!(state(&records), None);
         records.apply(report("", State::Working));
         records.apply(report("a", State::Done));
-        assert_eq!(records.state(), Some(State::Working));
+        assert_eq!(state(&records), Some(State::Working));
         records.apply(report("a/b", State::Blocked));
-        assert_eq!(records.state(), Some(State::Blocked));
+        assert_eq!(state(&records), Some(State::Blocked));
         records.apply(Message::Clear("a".into()));
-        assert_eq!(records.state(), Some(State::Working));
+        assert_eq!(state(&records), Some(State::Working));
         records.apply(report("", State::Done));
         records.ended();
-        assert_eq!(records.state(), Some(State::Done));
+        assert_eq!(state(&records), Some(State::Done));
         records.seen();
-        assert_eq!(records.state(), Some(State::Idle));
+        assert_eq!(state(&records), Some(State::Idle));
         records.ended();
-        assert_eq!(records.state(), None);
+        assert_eq!(state(&records), None);
+    }
+
+    #[test]
+    fn text() {
+        for (encoded, decoded) in [
+            ("", ""),
+            ("RGVwbG95Pw==", "Deploy?"),
+            ("RGVwbG95Pw", "Deploy?"),
+            ("w6nDqMOg", "éèà"),
+        ] {
+            assert_eq!(decode(encoded).unwrap(), decoded.as_bytes());
+        }
+        assert_eq!(
+            readable("one\n\u{202e}two  three ").unwrap(),
+            "one two three"
+        );
+        assert_eq!(readable("\u{200b} "), None);
     }
 
     #[test]
@@ -352,7 +452,7 @@ mod tests {
             records.apply(report(&i.to_string(), State::Idle));
         }
         assert_eq!(records.0.len(), MOST_RECORDS);
-        assert_eq!(records.0.last().unwrap().0, "999");
+        assert_eq!(records.0.last().unwrap().id, "999");
         records.apply(Message::Clear(String::new()));
         assert!(records.0.is_empty());
     }

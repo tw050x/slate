@@ -18,6 +18,9 @@ const ANSWER: Duration = Duration::from_millis(300);
 const ASK: Duration = Duration::from_secs(1);
 /// How long something has to last before it is worth a notification.
 const SETTLED: Duration = Duration::from_secs(1);
+/// How long something has to be at rest before it counts as done for who waits for it. Agents rest
+/// for a moment before they start.
+const RESTED: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Status {
@@ -68,6 +71,8 @@ pub struct Activity {
     since: Option<Instant>,
     /// Whether that is still to be told to a user who is elsewhere.
     news: bool,
+    /// Since when it has had nothing to do, or nothing it can do without the user.
+    rest: Option<Instant>,
 }
 
 impl Activity {
@@ -99,11 +104,22 @@ impl Activity {
         }
         let working = match program {
             Program::Prompt | Program::Reports(_) => false,
-            Program::Command => now - *self.command.get_or_insert(now) >= SHORTEST,
+            // One that slate was asked to run was already shown as working.
+            Program::Command => {
+                let start = *self.command.get_or_insert(now);
+                self.status == Status::Working || now - start >= SHORTEST
+            }
             Program::Interactive => self
                 .output
                 .is_some_and(|(first, last)| last - first >= SHORTEST),
         };
+        let busy = match program {
+            Program::Prompt => false,
+            Program::Command => true,
+            Program::Interactive => self.output.is_some(),
+            Program::Reports(said) => said == Said::Working,
+        };
+        self.rest = (!busy).then(|| self.rest.unwrap_or(now));
         let said = match program {
             Program::Reports(said) => said,
             _ if working => Said::Working,
@@ -132,6 +148,11 @@ impl Activity {
     /// When it started to need the user, if it does.
     pub fn waiting_since(&self) -> Option<Instant> {
         self.since.filter(|_| self.status == Status::Waiting)
+    }
+
+    /// When it has been at rest for long enough to be done, if it is at rest.
+    pub fn rested(&self) -> Option<Instant> {
+        self.rest.map(|rest| rest + RESTED)
     }
 
     /// Whether the user should be told that it needs them or is done. Only once for each time, and
@@ -183,6 +204,17 @@ mod tests {
         assert_eq!(activity.status, Status::Finished);
         activity.update(after(t, 60_001), Prompt, true);
         assert_eq!(activity.status, Status::Idle);
+    }
+
+    #[test]
+    fn a_command_that_was_asked_for_works_from_the_start() {
+        let (mut activity, t) = (Activity::default(), Instant::now());
+        for (ms, program) in [(0, Reports(Said::Working)), (100, Command), (200, Command)] {
+            activity.update(after(t, ms), program, false);
+            assert_eq!(activity.status, Status::Working);
+        }
+        activity.update(after(t, 300), Prompt, false);
+        assert_eq!(activity.status, Status::Finished);
     }
 
     #[test]
@@ -246,6 +278,22 @@ mod tests {
         assert_eq!(activity.status, Status::Waiting);
         activity.update(after(t, 40), Reports(Said::Failed), true);
         assert_eq!(activity.status, Status::Idle);
+    }
+
+    #[test]
+    fn waiting_for_it_takes_until_it_rests_for_a_while() {
+        let (mut activity, t) = (Activity::default(), Instant::now());
+        for (ms, program, rested) in [
+            (0, Reports(Said::Working), None),
+            (100, Prompt, Some(1600)),
+            (200, Command, None),
+            (900, Prompt, Some(2400)),
+            (1000, Prompt, Some(2400)),
+            (1100, Reports(Said::Waiting), Some(2400)),
+        ] {
+            activity.update(after(t, ms), program, false);
+            assert_eq!(activity.rested(), rested.map(|ms| after(t, ms)), "{ms}");
+        }
     }
 
     #[test]

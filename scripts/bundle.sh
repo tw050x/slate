@@ -20,6 +20,9 @@ cargo build --release --locked
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/slate "$app/Contents/MacOS/$name"
+# The slate command, which src/cli.rs puts on the path of every pane.
+mkdir "$app/Contents/Resources/bin"
+ln -s "../../MacOS/$name" "$app/Contents/Resources/bin/slate"
 cp assets/icon.icns "$app/Contents/Resources/icon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

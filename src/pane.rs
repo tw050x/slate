@@ -20,6 +20,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::activity::{Activity, Program, Said};
 use crate::agents;
+use crate::cli;
 use crate::info::Info;
 use crate::layout::PaneId;
 use crate::shell;
@@ -42,6 +43,8 @@ pub enum Happened {
     Said(status::Message),
     /// The user clicked its notification.
     Called,
+    /// Something in it ran the `slate` command.
+    Asked(cli::Request),
 }
 
 #[derive(Clone)]
@@ -95,6 +98,17 @@ impl From<GridSize> for WindowSize {
     }
 }
 
+/// What a new pane starts with.
+#[derive(Default)]
+pub struct Start<'a> {
+    /// The folder to start in, rather than home.
+    pub folder: Option<PathBuf>,
+    /// A command to run first.
+    pub command: Option<String>,
+    /// Where slate listens for the `slate` command.
+    pub socket: Option<&'a Path>,
+}
+
 pub struct Pane {
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub size: GridSize,
@@ -116,7 +130,12 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn spawn(id: PaneId, size: GridSize, proxy: EventLoopProxy<PaneEvent>) -> io::Result<Self> {
+    pub fn spawn(
+        id: PaneId,
+        size: GridSize,
+        proxy: EventLoopProxy<PaneEvent>,
+        start: Start,
+    ) -> io::Result<Self> {
         let mut env = HashMap::from(
             [
                 ("TERM", "xterm-256color"),
@@ -133,9 +152,19 @@ impl Pane {
         {
             env.insert("LC_CTYPE".into(), "UTF-8".into());
         }
-        env.extend(shell::environment());
+        let hook = shell::environment();
+        let hooked = !hook.is_empty();
+        env.extend(hook);
+        env.extend(cli::environment(id, start.socket));
+        // The hook types it, once the shell is ready for that.
+        if let Some(command) = start.command.clone().filter(|_| hooked) {
+            env.insert("SLATE_RUN".into(), command);
+        }
+        let home = || std::env::var_os("HOME").map(PathBuf::from);
+        let folder = start.folder.filter(|folder| folder.is_dir()).or_else(home);
+        let info = folder.as_deref().map(Info::of_folder).unwrap_or_default();
         let options = Options {
-            working_directory: std::env::var_os("HOME").map(PathBuf::from),
+            working_directory: folder,
             env,
             ..Options::default()
         };
@@ -153,6 +182,14 @@ impl Pane {
         let io = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let sender = io.channel();
         io.spawn();
+        let records = match start.command {
+            Some(_) if hooked => Records::starting(),
+            Some(command) => {
+                let _ = sender.send(Msg::Input(format!("{command}\r").into_bytes().into()));
+                Records::default()
+            }
+            None => Records::default(),
+        };
 
         Ok(Pane {
             term,
@@ -161,10 +198,10 @@ impl Pane {
             scroll_remainder: 0.0,
             sender,
             pty: pty_handle,
-            info: Info::default(),
+            info,
             submitted: None,
             activity: Activity::default(),
-            records: Records::default(),
+            records,
             bare: false,
         })
     }
@@ -251,10 +288,24 @@ impl Pane {
         self.info.agent.is_some()
     }
 
+    /// What the program says about what it is doing, in words.
+    pub fn text(&self) -> Option<&str> {
+        self.records.first()?.text.as_deref()
+    }
+
+    /// Name of the program in the foreground.
+    pub fn program(&self) -> String {
+        match self.info.agent {
+            Some(agent) => agent.command.into(),
+            // SAFETY: the descriptor is open.
+            None => agents::process_name(unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) }),
+        }
+    }
+
     /// What the program itself says, if it does.
     fn said(&self) -> Option<Said> {
-        if let Some(state) = self.records.state() {
-            return Some(match state {
+        if let Some(record) = self.records.first() {
+            return Some(match record.state {
                 status::State::Idle => Said::Idle,
                 status::State::Working => Said::Working,
                 status::State::Blocked => Said::Waiting,

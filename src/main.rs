@@ -1,6 +1,7 @@
 mod activity;
 mod agents;
 mod blocks;
+mod cli;
 mod clock;
 mod info;
 mod input;
@@ -21,6 +22,7 @@ mod words;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,7 +48,7 @@ use activity::Status;
 use clock::Clock;
 use info::Info;
 use layout::{Arrangement, Frame, Overview, PaneId, Rect, Resize, Strip};
-use pane::{GridSize, Happened, Pane, PaneEvent};
+use pane::{GridSize, Happened, Pane, PaneEvent, Start};
 use rain::Shown;
 use render::{PaneView, Renderer};
 use view::{INDENT, View};
@@ -59,7 +61,11 @@ const INFO_DELAY: Duration = Duration::from_millis(100);
 const FIELD_LINGER: Duration = Duration::from_millis(60);
 /// Columns between the folder and the branch.
 const INFO_GAP: usize = 2;
+
 fn main() -> Result<(), Box<dyn Error>> {
+    if let Some(code) = cli::run() {
+        std::process::exit(code.into());
+    }
     repeat_held_keys();
     update::start();
     let event_loop = EventLoop::<PaneEvent>::with_user_event().build()?;
@@ -77,6 +83,16 @@ fn app_name() -> String {
     let exe = std::env::current_exe().ok();
     let name = exe.as_ref().and_then(|exe| exe.file_name());
     name.map_or("slate".into(), |name| name.to_string_lossy().into_owned())
+}
+
+/// A status in the words that the website explains the colours with.
+fn describe(status: Status) -> &'static str {
+    match status {
+        Status::Idle => "resting",
+        Status::Working => "working",
+        Status::Waiting => "needs you",
+        Status::Finished => "done",
+    }
 }
 
 /// Whether macOS moves the window when its top bar is dragged. While it does, it keeps clicks there
@@ -255,6 +271,10 @@ struct State {
     activity_due: Option<Instant>,
     /// How many panes need the user, as far as the Dock icon shows.
     badge: usize,
+    /// Where slate listens for the `slate` command.
+    socket: Option<PathBuf>,
+    /// Who waits for a pane to be done.
+    waiters: Vec<(PaneId, cli::Answer)>,
     /// Panes there is a notification for.
     notified: HashSet<PaneId>,
     /// What working panes pulse in time with.
@@ -290,6 +310,8 @@ impl State {
         let mut state = State {
             renderer: Renderer::new(window.clone())?,
             window,
+            socket: cli::listen(proxy.clone()),
+            waiters: Vec::new(),
             proxy,
             clipboard: Clipboard::new()?,
             width,
@@ -318,7 +340,7 @@ impl State {
         };
         state.strip = Strip::new(first, state.new_share());
         state.rearrange();
-        state.spawn(first)?;
+        state.spawn(first, None, None)?;
         state.window.request_redraw();
         Ok(state)
     }
@@ -552,9 +574,19 @@ impl State {
         self.slide.is_some()
     }
 
-    fn spawn(&mut self, id: PaneId) -> io::Result<()> {
+    fn spawn(
+        &mut self,
+        id: PaneId,
+        folder: Option<PathBuf>,
+        command: Option<String>,
+    ) -> io::Result<()> {
         let rect = self.arrangement.rect(id).expect("pane is in the layout");
-        let pane = Pane::spawn(id, self.grid_size(rect, false), self.proxy.clone())?;
+        let start = Start {
+            folder,
+            command,
+            socket: self.socket.as_deref(),
+        };
+        let pane = Pane::spawn(id, self.grid_size(rect, false), self.proxy.clone(), start)?;
         self.panes.insert(id, pane);
         Ok(())
     }
@@ -565,13 +597,123 @@ impl State {
         self.next_id += 1;
         self.strip.insert_after(self.focus, id, self.new_share());
         self.rearrange();
-        if let Err(error) = self.spawn(id) {
+        if let Err(error) = self.spawn(id, None, None) {
             eprintln!("slate: could not start a shell: {error}");
             self.strip.remove(id);
             self.rearrange();
             return;
         }
         self.set_focus(id);
+    }
+
+    /// Open a pane to the right of another that runs a command. The user may be in the middle of
+    /// something, so the one they are in keeps the keyboard and its place.
+    fn open_beside(
+        &mut self,
+        pane: PaneId,
+        folder: PathBuf,
+        command: String,
+    ) -> io::Result<PaneId> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let place = |state: &State| state.arrangement.rect(state.focus).map_or(0.0, |r| r.x);
+        let before = place(self);
+        self.strip.insert_after(pane, id, self.new_share());
+        self.rearrange();
+        if let Err(error) = self.spawn(id, Some(folder), Some(command)) {
+            self.strip.remove(id);
+            self.rearrange();
+            return Err(error);
+        }
+        let moved = place(self) - before;
+        if let Some(slide) = &mut self.slide {
+            slide.from += moved;
+            slide.to += moved;
+        }
+        self.scroll_to(self.strip.scroll + moved);
+        self.update_activity();
+        Ok(id)
+    }
+
+    // --- The slate command ---
+
+    fn asked(&mut self, pane: PaneId, request: cli::Request) {
+        let cli::Request {
+            folder,
+            command,
+            answer,
+        } = request;
+        let number = |state: &State, id| state.strip.index(id).map_or(0, |index| index + 1);
+        match command {
+            Err(mistake) => answer.send(cli::FAILED, &mistake),
+            Ok(cli::Command::Open(command)) => match self.open_beside(pane, folder, command) {
+                Ok(id) => answer.send(cli::OK, &number(self, id).to_string()),
+                Err(error) => answer.send(cli::FAILED, &format!("could not open it: {error}")),
+            },
+            Ok(cli::Command::List) => answer.send(cli::OK, &self.list(pane)),
+            Ok(cli::Command::Wait(index)) => match self.strip.pane(index) {
+                None => answer.send(cli::FAILED, &format!("there is no column {}", index + 1)),
+                Some(id) if id == pane => answer.send(cli::FAILED, "that is this column"),
+                Some(id) => {
+                    self.waiters.push((id, answer));
+                    self.update_activity();
+                }
+            },
+            Ok(cli::Command::Status(message)) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.told(message);
+                }
+                self.update_activity();
+                answer.send(cli::OK, "");
+            }
+        }
+    }
+
+    /// Every pane on a line, with a mark at the one that asks.
+    fn list(&self, asking: PaneId) -> String {
+        let mut lines = Vec::new();
+        for index in 0..self.strip.len() {
+            let Some((id, pane)) = self
+                .strip
+                .pane(index)
+                .and_then(|id| Some((id, self.panes.get(&id)?)))
+            else {
+                continue;
+            };
+            let mark = if id == asking { '*' } else { ' ' };
+            let (number, state) = (index + 1, describe(pane.activity.status));
+            let (program, folder) = (pane.program(), &pane.info.folder);
+            let text = pane
+                .text()
+                .map_or(String::new(), |text| format!("  {text}"));
+            lines.push(format!(
+                "{mark} {number:<2} {state:<9}  {program:<12}  {folder}{text}"
+            ));
+        }
+        lines.join("\n")
+    }
+
+    /// Answer those who wait for a pane that is done. Returns when there may be more.
+    fn answer_waiters(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next = None;
+        for (id, answer) in std::mem::take(&mut self.waiters) {
+            let Some(pane) = self.panes.get(&id) else {
+                answer.send(cli::FAILED, "that column was closed");
+                continue;
+            };
+            match pane.activity.rested() {
+                Some(due) if due <= now && pane.activity.status == Status::Waiting => {
+                    answer.send(cli::NEEDS_USER, describe(Status::Waiting));
+                }
+                Some(due) if due <= now => answer.send(cli::OK, describe(Status::Finished)),
+                due => {
+                    next = next.into_iter().chain(due).min();
+                    self.waiters.push((id, answer));
+                }
+            }
+        }
+        next
     }
 
     fn close(&mut self, id: PaneId) {
@@ -942,6 +1084,10 @@ impl State {
                 self.update_activity();
                 return;
             }
+            Happened::Asked(request) => {
+                self.asked(id, request);
+                return;
+            }
             Happened::Called => {
                 self.set_focus(id);
                 return;
@@ -1006,7 +1152,8 @@ impl State {
                     Status::Waiting => "needs you",
                     _ => "is done",
                 };
-                notify::tell(*id, format!("{who} {what}"), pane.info.folder.clone());
+                let text = pane.text().map(String::from);
+                notify::tell(*id, format!("{who} {what}"), pane.info.folder.clone(), text);
                 self.notified.insert(*id);
             }
         }
@@ -1016,8 +1163,9 @@ impl State {
             notify::badge(badge);
             self.window.request_redraw();
         }
+        let answers = self.answer_waiters();
         let next = self.panes.values().filter_map(|pane| pane.activity.next());
-        self.activity_due = next.min();
+        self.activity_due = next.chain(answers).min();
     }
 
     // --- Window events ---
