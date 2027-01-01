@@ -1,4 +1,5 @@
-//! The tabs and the tree of split panes in each. Pure geometry, all in physical pixels.
+//! The strip of panes: one row of columns that the window looks at a part of. Pure geometry, all
+//! in physical pixels.
 
 pub type PaneId = u64;
 
@@ -16,39 +17,44 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Split {
-    /// Vertical divider, panes side by side (cmd+d).
-    Vertical,
-    /// Horizontal divider, panes stacked (cmd+shift+d).
-    Horizontal,
+/// What the strip is laid out in.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    /// The part of the window that panes are in.
+    pub area: Rect,
+    /// Thickness of the line between panes.
+    pub divider: f32,
+    /// The narrowest a pane can be made.
+    pub min: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
+#[derive(Clone, Copy, Debug)]
+struct Column {
+    pane: PaneId,
+    /// How much of the window it takes up, so that it keeps in proportion to it.
+    share: f32,
 }
 
+impl Frame {
+    /// The share of the window that `width` is. Shares count a line with each pane, so that ones
+    /// adding up to 1 exactly fill the window.
+    pub fn share(&self, width: f32) -> f32 {
+        (width + self.divider) / (self.area.w + self.divider)
+    }
+
+    fn width(&self, share: f32) -> f32 {
+        // Whole pixels, allowing for a share that is a hair under.
+        let width = share * (self.area.w + self.divider) - self.divider;
+        (width + 0.01).floor().max(self.min).min(self.area.w)
+    }
+}
+
+/// Panes from left to right. Never empty.
 #[derive(Debug)]
-pub enum Node {
-    Pane(PaneId),
-    Split(Split, Box<Node>, Box<Node>),
-}
-
-/// Where each of `count` tabs goes in `bar`: side by side from the left, all equally wide.
-pub fn tabs(bar: Rect, count: usize, max_width: f32, gap: f32) -> Vec<Rect> {
-    let share = (bar.w + gap) / count.max(1) as f32 - gap;
-    let w = share.min(max_width).floor().max(0.0);
-    (0..count)
-        .map(|i| Rect {
-            x: bar.x + i as f32 * (w + gap),
-            w,
-            ..bar
-        })
-        .collect()
+pub struct Strip {
+    columns: Vec<Column>,
+    /// How far the window is from the left end.
+    pub scroll: f32,
 }
 
 #[derive(Debug, Default)]
@@ -57,82 +63,166 @@ pub struct Arrangement {
     pub dividers: Vec<Rect>,
 }
 
-impl Node {
-    pub fn contains(&self, target: PaneId) -> bool {
-        match self {
-            Node::Pane(id) => *id == target,
-            Node::Split(_, a, b) => a.contains(target) || b.contains(target),
-        }
-    }
+/// The whole strip in miniature.
+#[derive(Debug)]
+pub struct Overview {
+    pub panes: Vec<(PaneId, Rect)>,
+    /// The part that is in the window, unless that is all of it.
+    pub window: Option<Rect>,
+}
 
-    /// Replace `target` with a split holding `target` and then `new`.
-    pub fn split(&mut self, target: PaneId, split: Split, new: PaneId) -> bool {
-        match self {
-            Node::Pane(id) if *id == target => {
-                *self = Node::Split(
-                    split,
-                    Box::new(Node::Pane(target)),
-                    Box::new(Node::Pane(new)),
-                );
-                true
-            }
-            Node::Pane(_) => false,
-            Node::Split(_, a, b) => a.split(target, split, new) || b.split(target, split, new),
-        }
-    }
-
-    /// Remove `target`, giving its space to its sibling. Returns the pane that should take
-    /// focus, or `None` if `target` is absent or is the only pane left.
-    pub fn remove(&mut self, target: PaneId) -> Option<PaneId> {
-        let Node::Split(_, a, b) = self else {
+impl Overview {
+    /// The pane at or nearest to `x`, if that is in the overview.
+    pub fn at(&self, x: f32) -> Option<PaneId> {
+        let (_, last) = self.panes.last()?;
+        if x < self.panes[0].1.x || x >= last.x + last.w {
             return None;
-        };
-        let survivor = if matches!(**a, Node::Pane(id) if id == target) {
-            b
-        } else if matches!(**b, Node::Pane(id) if id == target) {
-            a
-        } else {
-            return a.remove(target).or_else(|| b.remove(target));
-        };
-        let survivor = std::mem::replace(&mut **survivor, Node::Pane(target));
-        *self = survivor;
-        Some(self.first())
+        }
+        let hit = self.panes.iter().find(|(_, r)| x < r.x + r.w);
+        hit.map(|(id, _)| *id)
     }
+}
 
-    fn first(&self) -> PaneId {
-        match self {
-            Node::Pane(id) => *id,
-            Node::Split(_, a, _) => a.first(),
+/// A line between two panes being dragged, and how things were when that started.
+#[derive(Clone, Copy, Debug)]
+pub struct Resize {
+    /// Index of the pane on its left.
+    left: usize,
+    mouse: f32,
+    widths: [f32; 2],
+}
+
+impl Strip {
+    pub fn new(pane: PaneId, share: f32) -> Self {
+        Strip {
+            columns: vec![Column { pane, share }],
+            scroll: 0.0,
         }
     }
 
-    pub fn arrange(&self, area: Rect, divider: f32) -> Arrangement {
+    pub fn len(&self) -> usize {
+        self.columns.len()
+    }
+
+    pub fn index(&self, pane: PaneId) -> Option<usize> {
+        self.columns.iter().position(|column| column.pane == pane)
+    }
+
+    pub fn pane(&self, index: usize) -> Option<PaneId> {
+        self.columns.get(index).map(|column| column.pane)
+    }
+
+    /// Open `new` to the right of `pane`. One that was alone filled the window whatever its share,
+    /// so it gets the same share as the new one.
+    pub fn insert_after(&mut self, pane: PaneId, new: PaneId, share: f32) {
+        if let [only] = &mut self.columns[..] {
+            only.share = share;
+        }
+        let index = self.index(pane).map_or(self.len(), |index| index + 1);
+        self.columns.insert(index, Column { pane: new, share });
+    }
+
+    /// Returns the pane to go to instead: the one that takes its place, or else the one before.
+    /// The last pane left stays, and gives `None`.
+    pub fn remove(&mut self, pane: PaneId) -> Option<PaneId> {
+        let index = self.index(pane).filter(|_| self.len() > 1)?;
+        self.columns.remove(index);
+        self.pane(index.min(self.len() - 1))
+    }
+
+    /// Widths in pixels. The last pane fills any space left.
+    fn widths(&self, frame: &Frame) -> Vec<f32> {
+        let mut widths: Vec<f32> = self
+            .columns
+            .iter()
+            .map(|column| frame.width(column.share))
+            .collect();
+        let spare = frame.area.w - length(&widths, frame);
+        if let Some(last) = widths.last_mut() {
+            *last += spare.max(0.0);
+        }
+        widths
+    }
+
+    pub fn arrange(&self, frame: &Frame) -> Arrangement {
         let mut out = Arrangement::default();
-        self.arrange_into(area, divider, &mut out);
+        let mut x = frame.area.x - self.scroll;
+        for (column, w) in self.columns.iter().zip(self.widths(frame)) {
+            if !out.panes.is_empty() {
+                let w = frame.divider;
+                out.dividers.push(Rect { x, w, ..frame.area });
+                x += w;
+            }
+            out.panes.push((column.pane, Rect { x, w, ..frame.area }));
+            x += w;
+        }
         out
     }
 
-    fn arrange_into(&self, r: Rect, divider: f32, out: &mut Arrangement) {
-        match self {
-            Node::Pane(id) => out.panes.push((*id, r)),
-            Node::Split(Split::Vertical, a, b) => {
-                let w = ((r.w - divider) / 2.0).floor().max(0.0);
-                let x = r.x + w;
-                a.arrange_into(Rect { w, ..r }, divider, out);
-                out.dividers.push(Rect { x, w: divider, ..r });
-                let (x, w) = (x + divider, (r.w - w - divider).max(0.0));
-                b.arrange_into(Rect { x, w, ..r }, divider, out);
-            }
-            Node::Split(Split::Horizontal, a, b) => {
-                let h = ((r.h - divider) / 2.0).floor().max(0.0);
-                let y = r.y + h;
-                a.arrange_into(Rect { h, ..r }, divider, out);
-                out.dividers.push(Rect { y, h: divider, ..r });
-                let (y, h) = (y + divider, (r.h - h - divider).max(0.0));
-                b.arrange_into(Rect { y, h, ..r }, divider, out);
-            }
+    /// Draw the strip small enough to exactly fill `bar`.
+    pub fn overview(&self, frame: &Frame, bar: Rect) -> Overview {
+        let whole = length(&self.widths(frame), frame);
+        let scale = bar.w / whole;
+        let place = |x: f32, w: f32| Rect {
+            x: bar.x + x * scale,
+            w: w * scale,
+            ..bar
+        };
+        let panes = self.arrange(frame).panes;
+        Overview {
+            panes: panes
+                .iter()
+                .map(|(id, r)| (*id, place(r.x - frame.area.x + self.scroll, r.w)))
+                .collect(),
+            window: (whole > frame.area.w).then(|| place(self.scroll, frame.area.w)),
         }
     }
+
+    /// The nearest place to `scroll` that doesn't go past either end.
+    pub fn clamp(&self, scroll: f32, frame: &Frame) -> f32 {
+        let end = length(&self.widths(frame), frame) - frame.area.w;
+        scroll.min(end).max(0.0)
+    }
+
+    /// The least scrolling from `scroll` that brings all of `pane` into view.
+    pub fn reveal(&self, pane: PaneId, scroll: f32, frame: &Frame) -> f32 {
+        let Some(index) = self.index(pane) else {
+            return scroll;
+        };
+        let widths = self.widths(frame);
+        let left = widths[..index].iter().map(|w| w + frame.divider).sum();
+        let right = left + widths[index] - frame.area.w;
+        self.clamp(scroll.max(right).min(left), frame)
+    }
+
+    /// Start dragging the line to the right of the pane at index `left`.
+    pub fn start_resize(&self, left: usize, mouse: f32, frame: &Frame) -> Resize {
+        let widths = self.widths(frame);
+        Resize {
+            left,
+            mouse,
+            widths: [widths[left], widths[left + 1]],
+        }
+    }
+
+    /// What the pane on one side of the line gains, the one on the other side loses, so nothing
+    /// else moves.
+    pub fn resize(&mut self, resize: &Resize, mouse: f32, frame: &Frame) {
+        let [left, right] = resize.widths;
+        let Some([a, b]) = self.columns.get_mut(resize.left..resize.left + 2) else {
+            return;
+        };
+        let (min, max) = (frame.min, frame.area.w);
+        let least = (min - left).max(right - max).min(0.0);
+        let most = (right - min).min(max - left).max(0.0);
+        let moved = (mouse - resize.mouse).round().clamp(least, most);
+        a.share = frame.share(left + moved);
+        b.share = frame.share(right - moved);
+    }
+}
+
+fn length(widths: &[f32], frame: &Frame) -> f32 {
+    widths.iter().sum::<f32>() + frame.divider * widths.len().saturating_sub(1) as f32
 }
 
 impl Arrangement {
@@ -147,19 +237,10 @@ impl Arrangement {
             .map(|(id, _)| *id)
     }
 
-    /// The pane next to `from`, level with its middle.
-    pub fn neighbour(&self, from: PaneId, direction: Direction, divider: f32) -> Option<PaneId> {
-        let r = self.rect(from)?;
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        // Step just past the divider. If that lands exactly on a perpendicular divider, the
-        // second probe to one side of it finds a pane.
-        let step = divider + 1.0;
-        [0.0, step].into_iter().find_map(|nudge| match direction {
-            Direction::Left => self.at(r.x - step, cy - nudge),
-            Direction::Right => self.at(r.x + r.w + step, cy - nudge),
-            Direction::Up => self.at(cx - nudge, r.y - step),
-            Direction::Down => self.at(cx - nudge, r.y + r.h + step),
-        })
+    /// Index of the line within `reach` of the mouse.
+    pub fn divider_at(&self, x: f32, y: f32, reach: f32) -> Option<usize> {
+        let near = |r: &Rect| (x - r.x - r.w / 2.0).abs() <= reach && y >= r.y && y < r.y + r.h;
+        self.dividers.iter().position(near)
     }
 }
 
@@ -167,82 +248,182 @@ impl Arrangement {
 mod tests {
     use super::*;
 
-    const AREA: Rect = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: 101.0,
-        h: 101.0,
+    const FRAME: Frame = Frame {
+        area: Rect {
+            x: 0.0,
+            y: 10.0,
+            w: 1000.0,
+            h: 500.0,
+        },
+        divider: 2.0,
+        min: 200.0,
     };
 
-    /// 1 on the left, 2 top right, 3 bottom right.
-    fn sample() -> Node {
-        let mut root = Node::Pane(1);
-        assert!(root.split(1, Split::Vertical, 2));
-        assert!(root.split(2, Split::Horizontal, 3));
-        root
+    fn strip(widths: &[f32]) -> Strip {
+        let columns = (1..).zip(widths).map(|(pane, width)| Column {
+            pane,
+            share: FRAME.share(*width),
+        });
+        Strip {
+            columns: columns.collect(),
+            scroll: 0.0,
+        }
+    }
+
+    /// Left edge and width of every pane.
+    fn places(strip: &Strip) -> Vec<(f32, f32)> {
+        let panes = strip.arrange(&FRAME).panes;
+        panes.iter().map(|(_, r)| (r.x, r.w)).collect()
     }
 
     #[test]
-    fn vertical_split_is_side_by_side() {
-        let mut root = Node::Pane(1);
-        root.split(1, Split::Vertical, 2);
-        let a = root.arrange(AREA, 1.0);
-        let left = Rect { w: 50.0, ..AREA };
-        assert_eq!(a.rect(1), Some(left));
-        assert_eq!(a.rect(2), Some(Rect { x: 51.0, ..left }));
+    fn the_last_pane_fills_the_window() {
+        assert_eq!(places(&strip(&[600.0])), [(0.0, 1000.0)]);
         assert_eq!(
-            a.dividers,
-            [Rect {
-                x: 50.0,
-                w: 1.0,
-                ..AREA
-            }]
+            places(&strip(&[300.0, 300.0])),
+            [(0.0, 300.0), (302.0, 698.0)]
         );
     }
 
     #[test]
-    fn splitting_an_unknown_pane_does_nothing() {
-        assert!(!sample().split(9, Split::Vertical, 10));
+    fn a_new_pane_makes_the_strip_longer() {
+        let mut strip = strip(&[600.0, 600.0]);
+        strip.insert_after(1, 9, FRAME.share(700.0));
+        assert_eq!(
+            places(&strip),
+            [(0.0, 600.0), (602.0, 700.0), (1304.0, 600.0)]
+        );
+        assert_eq!(strip.pane(1), Some(9));
     }
 
     #[test]
-    fn focus_moves_by_position() {
-        let a = sample().arrange(AREA, 1.0);
-        assert_eq!(a.neighbour(2, Direction::Left, 1.0), Some(1));
-        assert_eq!(a.neighbour(3, Direction::Left, 1.0), Some(1));
-        assert_eq!(a.neighbour(2, Direction::Down, 1.0), Some(3));
-        assert_eq!(a.neighbour(3, Direction::Up, 1.0), Some(2));
-        // Level with the divider between 2 and 3: still finds one of them.
-        assert_eq!(a.neighbour(1, Direction::Right, 1.0), Some(2));
-        assert_eq!(a.neighbour(1, Direction::Left, 1.0), None);
+    fn no_pane_is_wider_than_the_window() {
+        assert_eq!(
+            places(&strip(&[3000.0, 600.0])),
+            [(0.0, 1000.0), (1002.0, 600.0)]
+        );
     }
 
     #[test]
-    fn closing_a_pane_gives_its_space_to_the_sibling() {
-        let mut root = sample();
-        assert_eq!(root.remove(1), Some(2));
-        let a = root.arrange(AREA, 1.0);
-        assert_eq!(a.panes.len(), 2);
-        assert_eq!(a.rect(2), Some(Rect { h: 50.0, ..AREA }));
-        assert_eq!(root.remove(2), Some(3));
-        assert_eq!(root.arrange(AREA, 1.0).panes, [(3, AREA)]);
-        assert_eq!(root.remove(3), None);
-    }
-
-    #[test]
-    fn tabs_shrink_to_fit() {
-        let bar = Rect { x: 10.0, ..AREA };
-        let xw = |count| -> Vec<(f32, f32)> {
-            let tabs = tabs(bar, count, 40.0, 1.0);
-            tabs.iter().map(|r| (r.x, r.w)).collect()
+    fn panes_keep_in_proportion_to_the_window() {
+        let widths = |strip: &Strip, w: f32| -> Vec<f32> {
+            let area = Rect { w, ..FRAME.area };
+            let panes = strip.arrange(&Frame { area, ..FRAME }).panes;
+            panes.iter().map(|(_, r)| r.w).collect()
         };
-        assert_eq!(xw(2), [(10.0, 40.0), (51.0, 40.0)]);
-        assert_eq!(xw(3), [(10.0, 33.0), (44.0, 33.0), (78.0, 33.0)]);
+        let strip = strip(&[499.0, 499.0, 249.0]);
+        assert_eq!(widths(&strip, 1000.0), [499.0, 499.0, 249.0]);
+        assert_eq!(widths(&strip, 2002.0), [1000.0, 1000.0, 500.0]);
+        // Down to the narrowest allowed, and back.
+        assert_eq!(widths(&strip, 502.0), [250.0, 250.0, 200.0]);
+        assert_eq!(widths(&strip, 1000.0), [499.0, 499.0, 249.0]);
+        // Halves fit whatever the width, without making the strip longer than the window.
+        let mut halves = Strip::new(1, 0.7);
+        halves.insert_after(1, 2, 0.5);
+        for w in 500..1500 {
+            let total: f32 = widths(&halves, w as f32).iter().sum();
+            assert_eq!(total + FRAME.divider, w as f32);
+        }
     }
 
     #[test]
-    fn finds_panes_in_splits() {
-        assert!(sample().contains(3));
-        assert!(!sample().contains(4));
+    fn scrolls_only_as_far_as_needed() {
+        let strip = strip(&[600.0, 600.0, 600.0]);
+        assert_eq!(strip.reveal(1, 0.0, &FRAME), 0.0);
+        assert_eq!(strip.reveal(2, 0.0, &FRAME), 202.0);
+        assert_eq!(strip.reveal(3, 0.0, &FRAME), 804.0);
+        assert_eq!(strip.reveal(2, 804.0, &FRAME), 602.0);
+        assert_eq!(strip.reveal(2, 400.0, &FRAME), 400.0);
+        assert_eq!(strip.clamp(5000.0, &FRAME), 804.0);
+        assert_eq!(strip.clamp(-5.0, &FRAME), 0.0);
+    }
+
+    #[test]
+    fn removing_goes_to_a_neighbour() {
+        let mut strip = strip(&[600.0, 600.0, 600.0]);
+        assert_eq!(strip.remove(2), Some(3));
+        assert_eq!(strip.remove(3), Some(1));
+        assert_eq!(strip.remove(1), None);
+        assert_eq!(strip.len(), 1);
+    }
+
+    #[test]
+    fn dragging_a_line_trades_space() {
+        let mut strip = strip(&[499.0, 499.0]);
+        let resize = strip.start_resize(0, 500.0, &FRAME);
+        strip.resize(&resize, 700.0, &FRAME);
+        assert_eq!(places(&strip), [(0.0, 699.0), (701.0, 299.0)]);
+        // All measured from the start, so going back undoes it.
+        strip.resize(&resize, 500.0, &FRAME);
+        assert_eq!(places(&strip), [(0.0, 499.0), (501.0, 499.0)]);
+        // Neither can get too narrow.
+        strip.resize(&resize, -100.0, &FRAME);
+        assert_eq!(places(&strip), [(0.0, 200.0), (202.0, 798.0)]);
+        strip.resize(&resize, 1100.0, &FRAME);
+        assert_eq!(places(&strip), [(0.0, 798.0), (800.0, 200.0)]);
+    }
+
+    #[test]
+    fn dragging_a_line_moves_nothing_else() {
+        let mut strip = strip(&[600.0, 600.0, 600.0]);
+        strip.scroll = 300.0;
+        assert_eq!(
+            places(&strip),
+            [(-300.0, 600.0), (302.0, 600.0), (904.0, 600.0)]
+        );
+        let resize = strip.start_resize(0, 301.0, &FRAME);
+        strip.resize(&resize, 151.0, &FRAME);
+        assert_eq!(
+            places(&strip),
+            [(-300.0, 450.0), (152.0, 750.0), (904.0, 600.0)]
+        );
+        // Nor can one get wider than the window.
+        strip.resize(&resize, -900.0, &FRAME);
+        assert_eq!(places(&strip)[1], (-98.0, 1000.0));
+        assert_eq!(places(&strip)[2], (904.0, 600.0));
+    }
+
+    #[test]
+    fn the_overview_shows_the_whole_strip() {
+        let bar = Rect {
+            x: 50.0,
+            y: 0.0,
+            w: 200.0,
+            h: 30.0,
+        };
+        let places = |overview: &Overview| -> Vec<_> {
+            let panes = overview.panes.iter();
+            panes.map(|(_, r)| (r.x.round(), r.w.round())).collect()
+        };
+        let mut strip = strip(&[600.0, 598.0, 798.0]);
+        strip.scroll = 500.0;
+        let overview = strip.overview(&FRAME, bar);
+        assert_eq!(
+            places(&overview),
+            [(50.0, 60.0), (110.0, 60.0), (170.0, 80.0)]
+        );
+        let window = overview.window.unwrap();
+        assert_eq!((window.x, window.w), (100.0, 100.0));
+        assert_eq!(overview.at(49.0), None);
+        assert_eq!(overview.at(60.0), Some(1));
+        assert_eq!(overview.at(110.1), Some(2));
+        assert_eq!(overview.at(249.0), Some(3));
+        assert_eq!(overview.at(260.0), None);
+
+        // One pane fills it too, and being all in view needs no outline.
+        let overview = Strip::new(1, 0.6).overview(&FRAME, bar);
+        assert_eq!(places(&overview), [(50.0, 200.0)]);
+        assert_eq!(overview.window, None);
+    }
+
+    #[test]
+    fn finds_panes_and_lines() {
+        let found = strip(&[499.0, 499.0]).arrange(&FRAME);
+        assert_eq!(found.at(100.0, 100.0), Some(1));
+        assert_eq!(found.at(600.0, 100.0), Some(2));
+        assert_eq!(found.at(100.0, 5.0), None);
+        assert_eq!(found.divider_at(503.0, 100.0, 4.0), Some(0));
+        assert_eq!(found.divider_at(510.0, 100.0, 4.0), None);
+        assert_eq!(found.divider_at(500.0, 5.0, 4.0), None);
     }
 }

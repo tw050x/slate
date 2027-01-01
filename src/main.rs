@@ -1,3 +1,4 @@
+mod activity;
 mod agents;
 mod blocks;
 mod info;
@@ -29,14 +30,17 @@ use arboard::Clipboard;
 use unicode_width::UnicodeWidthStr;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{CursorIcon, Window, WindowId};
 
+use activity::Status;
 use info::Info;
-use layout::{Arrangement, Direction, Node, PaneId, Rect, Split};
+use layout::{Arrangement, Frame, Overview, PaneId, Rect, Resize, Strip};
 use pane::{GridSize, Pane, PaneEvent};
 use render::{PaneView, Renderer};
 use swap::Swap;
@@ -50,10 +54,6 @@ const INFO_DELAY: Duration = Duration::from_millis(100);
 const FIELD_LINGER: Duration = Duration::from_millis(60);
 /// Columns between the folder and the branch.
 const INFO_GAP: usize = 2;
-/// Splits that would leave a pane smaller than this are refused.
-const MIN_COLUMNS: usize = 10;
-const MIN_LINES: usize = 3;
-
 fn main() -> Result<(), Box<dyn Error>> {
     repeat_held_keys();
     update::start();
@@ -132,6 +132,10 @@ impl ApplicationHandler<PaneEvent> for App {
         if state.info_due.is_some_and(|due| due <= Instant::now()) {
             state.info_due = None;
             state.update_info();
+            state.update_activity();
+        }
+        if state.activity_due.is_some_and(|due| due <= Instant::now()) {
+            state.update_activity();
         }
         if state.redraw_due.is_some_and(|due| due <= Instant::now()) {
             state.redraw_due = None;
@@ -144,7 +148,7 @@ impl ApplicationHandler<PaneEvent> for App {
             state.window.request_redraw();
         }
         let next = Instant::now() + until_next;
-        let next = [state.info_due, state.redraw_due]
+        let next = [state.info_due, state.activity_due, state.redraw_due]
             .into_iter()
             .flatten()
             .fold(next, Instant::min);
@@ -172,21 +176,17 @@ struct Mouse {
     last_report: Option<(usize, i32)>,
     last_click: Option<(Instant, f32, f32)>,
     clicks: u8,
+    /// The line between panes being dragged.
+    resize: Option<Resize>,
+    /// Whether the current swipe moves the strip, rather than scrolling a pane.
+    sideways: Option<bool>,
 }
 
-struct Tab {
-    root: Node,
-    /// The pane that has focus whenever the tab is showing.
-    focus: PaneId,
-}
-
-impl Tab {
-    fn new(pane: PaneId) -> Self {
-        Tab {
-            root: Node::Pane(pane),
-            focus: pane,
-        }
-    }
+/// The strip moving by itself to bring a pane into view.
+struct Slide {
+    from: f32,
+    to: f32,
+    start: Instant,
 }
 
 struct State {
@@ -194,13 +194,14 @@ struct State {
     renderer: Renderer,
     proxy: EventLoopProxy<PaneEvent>,
     clipboard: Clipboard,
-    /// Never empty.
-    tabs: Vec<Tab>,
-    /// Index of the tab that is showing.
-    current: usize,
-    /// The panes of every tab.
+    /// Width of the window that the strip was last laid out for.
+    width: f32,
+    strip: Strip,
+    slide: Option<Slide>,
+    /// The pane that has the keyboard.
+    focus: PaneId,
     panes: HashMap<PaneId, Pane>,
-    /// Where the panes of the current tab are.
+    /// Where panes are in the window, or how far outside it.
     arrangement: Arrangement,
     next_id: PaneId,
     modifiers: ModifiersState,
@@ -208,6 +209,12 @@ struct State {
     cursor: CursorIcon,
     /// When to next look up folders and branches.
     info_due: Option<Instant>,
+    /// When a pane may next stop or start working without any output to tell.
+    activity_due: Option<Instant>,
+    /// What working panes pulse in time with.
+    opened: Instant,
+    /// Whether the window is entirely covered.
+    covered: bool,
     /// When to draw a frame that was put off.
     redraw_due: Option<Instant>,
     clock: String,
@@ -226,7 +233,7 @@ impl State {
         let attributes = Window::default_attributes()
             .with_title(app_name())
             .with_inner_size(LogicalSize::new(960.0, 640.0))
-            .with_min_inner_size(LogicalSize::new(240.0, 180.0))
+            .with_min_inner_size(theme::MIN_WINDOW)
             .with_title_hidden(true)
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true);
@@ -235,14 +242,17 @@ impl State {
         window.set_cursor(CursorIcon::Text);
 
         let first = 1;
+        let width = window.inner_size().width as f32;
         let clock = info::clock().0;
         let mut state = State {
             renderer: Renderer::new(window.clone())?,
             window,
             proxy,
             clipboard: Clipboard::new()?,
-            tabs: vec![Tab::new(first)],
-            current: 0,
+            width,
+            strip: Strip::new(first, 0.0),
+            slide: None,
+            focus: first,
             panes: HashMap::new(),
             arrangement: Arrangement::default(),
             next_id: first + 1,
@@ -250,11 +260,15 @@ impl State {
             mouse: Mouse::default(),
             cursor: CursorIcon::Text,
             info_due: None,
+            activity_due: None,
+            opened: Instant::now(),
+            covered: false,
             redraw_due: None,
             old_clock: clock.clone(),
             clock,
             clock_swap: Swap::start(),
         };
+        state.strip = Strip::new(first, state.new_share());
         state.rearrange();
         state.spawn(first)?;
         state.window.request_redraw();
@@ -271,28 +285,43 @@ impl State {
         self.points(theme::DIVIDER).max(1.0)
     }
 
-    fn tab(&mut self) -> &mut Tab {
-        &mut self.tabs[self.current]
-    }
-
     /// The pane with focus.
     fn focus(&self) -> PaneId {
-        self.tabs[self.current].focus
+        self.focus
     }
 
-    fn arrange(&self, tab: &Tab) -> Arrangement {
+    fn frame(&self) -> Frame {
         let size = self.window.inner_size();
-        let top = self.points(theme::TOP_BAR);
-        let area = Rect {
-            x: 0.0,
-            y: top,
-            w: size.width as f32,
-            h: (size.height as f32 - top).max(0.0),
-        };
-        tab.root.arrange(area, self.divider())
+        let top = self.points(theme::TOP_BAR) + self.points(theme::OVERVIEW_ROW);
+        Frame {
+            area: Rect {
+                x: 0.0,
+                y: top,
+                w: size.width as f32,
+                h: (size.height as f32 - top).max(0.0),
+            },
+            divider: self.divider(),
+            min: self.points(theme::MIN_PANE_WIDTH),
+        }
     }
 
-    fn grid_size(&self, rect: Rect) -> GridSize {
+    /// How much of the window a new pane gets: half, or more if that is too narrow for most
+    /// programs, but never more than all of it.
+    fn new_share(&self) -> f32 {
+        let columns = (theme::NEW_PANE_COLUMNS + INDENT) as f32;
+        let text = columns * self.renderer.text.cell_width + 2.0 * self.points(theme::PADDING);
+        self.frame().share(text).clamp(0.5, 1.0)
+    }
+
+    /// Whether any of a pane is in the window.
+    fn visible(&self, id: PaneId) -> bool {
+        let width = self.window.inner_size().width as f32;
+        let rect = self.arrangement.rect(id);
+        rect.is_some_and(|rect| rect.x < width && rect.x + rect.w > 0.0)
+    }
+
+    /// `bare` is for panes without an info row.
+    fn grid_size(&self, rect: Rect, bare: bool) -> GridSize {
         let padding = 2.0 * self.points(theme::PADDING);
         let (cw, ch) = (
             self.renderer.text.cell_width,
@@ -303,17 +332,18 @@ impl State {
             columns: (((rect.w - padding) / cw) as usize)
                 .saturating_sub(INDENT)
                 .max(2),
-            lines: (((rect.h - padding - self.field_gap()) / ch) as usize).max(1),
+            lines: (((rect.h - padding - self.field_gap(bare)) / ch) as usize).max(1),
             cell_width: cw as u16,
             cell_height: ch as u16,
         }
     }
 
     /// Top left of a pane's text. Measured from the bottom, where the input field is.
-    fn origin(&self, rect: Rect, size: GridSize) -> [f32; 2] {
+    fn origin(&self, rect: Rect, pane: &Pane) -> [f32; 2] {
+        let size = pane.size;
         let padding = self.points(theme::PADDING);
         let height = size.lines as f32 * size.cell_height as f32;
-        let bottom = rect.y + rect.h - padding - self.field_gap();
+        let bottom = rect.y + rect.h - padding - self.field_gap(pane.bare);
         [rect.x + padding, bottom - height]
     }
 
@@ -326,7 +356,9 @@ impl State {
     /// How far to move output down from its usual rows, so that the space between it and the
     /// info row is always the same.
     fn output_shift(&self, pane: &Pane) -> f32 {
-        if pane.view.ends_with_command() {
+        if pane.bare {
+            0.0
+        } else if pane.view.ends_with_command() {
             -self.points(theme::COMMAND_PADDING)
         } else if pane.view.field_row().is_none() {
             self.points(theme::BOX_ROW_GAP)
@@ -336,7 +368,10 @@ impl State {
     }
 
     /// Space between the output and the input field: the info row and what surrounds it.
-    fn field_gap(&self) -> f32 {
+    fn field_gap(&self, bare: bool) -> f32 {
+        if bare {
+            return 0.0;
+        }
         self.space()
             + self.points(theme::BOX_PADDING)
             + self.renderer.text.cell_height
@@ -349,7 +384,8 @@ impl State {
         let ch = self.renderer.text.cell_height;
         match pane.view.field_row() {
             Some(row) => {
-                let field = self.origin(rect, pane.size)[1] + row as f32 * ch + self.field_gap();
+                let field =
+                    self.origin(rect, pane)[1] + row as f32 * ch + self.field_gap(pane.bare);
                 field - self.points(theme::BOX_ROW_GAP) - ch
             }
             None => rect.y + rect.h - self.points(theme::PADDING) - ch,
@@ -358,48 +394,90 @@ impl State {
 
     /// Recompute where everything goes, and resize the terminals to fit.
     fn rearrange(&mut self) {
-        for i in 0..self.tabs.len() {
-            let arrangement = self.arrange(&self.tabs[i]);
-            for (id, rect) in &arrangement.panes {
-                let size = self.grid_size(*rect);
-                if let Some(pane) = self.panes.get_mut(id) {
-                    if i != self.current {
-                        pane.update_view();
-                    }
-                    pane.resize(size);
+        let frame = self.frame();
+        self.strip.scroll = self.strip.clamp(self.strip.scroll, &frame);
+        let arrangement = self.strip.arrange(&frame);
+        for (id, rect) in &arrangement.panes {
+            let visible = self.visible(*id);
+            let bare = self.panes.get(id).is_some_and(Pane::has_agent);
+            let size = self.grid_size(*rect, bare);
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.bare = bare;
+                if !visible {
+                    pane.update_view();
                 }
-            }
-            if i == self.current {
-                self.arrangement = arrangement;
+                pane.resize(size);
             }
         }
+        self.arrangement = arrangement;
         self.window.request_redraw();
+    }
+
+    /// Keep the panes in proportion to the window, and the same ones in view.
+    fn fit_window(&mut self) {
+        let frame = self.frame();
+        self.slide = None;
+        self.strip.scroll *= frame.area.w / self.width.max(1.0);
+        self.width = frame.area.w;
+        self.rearrange();
+        self.scroll_to(self.strip.reveal(self.focus, self.strip.scroll, &frame));
+    }
+
+    /// Move the strip, which changes where panes are but not their size.
+    fn scroll_to(&mut self, scroll: f32) {
+        let frame = self.frame();
+        self.strip.scroll = self.strip.clamp(scroll, &frame).round();
+        self.arrangement = self.strip.arrange(&frame);
+        self.window.request_redraw();
+    }
+
+    /// Slide the strip until all of a pane is in view. Returns whether it has to move.
+    fn reveal(&mut self, id: PaneId) -> bool {
+        let heading = self.slide.as_ref().map_or(self.strip.scroll, |s| s.to);
+        let to = self.strip.reveal(id, heading, &self.frame()).round();
+        if to == heading {
+            return false;
+        }
+        self.slide = Some(Slide {
+            from: self.strip.scroll,
+            to,
+            start: Instant::now(),
+        });
+        self.window.request_redraw();
+        true
+    }
+
+    /// Move the strip to where a slide has got to. Returns whether there is more to come.
+    fn advance_slide(&mut self) -> bool {
+        let Some(slide) = &self.slide else {
+            return false;
+        };
+        let time = slide.start.elapsed().as_secs_f32() / theme::SLIDE.as_secs_f32();
+        let part = 1.0 - (1.0 - time.min(1.0)).powi(3);
+        let scroll = slide.from + (slide.to - slide.from) * part;
+        if part >= 1.0 {
+            self.slide = None;
+        }
+        self.scroll_to(scroll);
+        self.slide.is_some()
     }
 
     fn spawn(&mut self, id: PaneId) -> io::Result<()> {
         let rect = self.arrangement.rect(id).expect("pane is in the layout");
-        let pane = Pane::spawn(id, self.grid_size(rect), self.proxy.clone())?;
+        let pane = Pane::spawn(id, self.grid_size(rect, false), self.proxy.clone())?;
         self.panes.insert(id, pane);
         Ok(())
     }
 
-    fn split(&mut self, split: Split) {
-        let (id, focus) = (self.next_id, self.focus());
-        self.tab().root.split(focus, split, id);
-        let arrangement = self.arrange(&self.tabs[self.current]);
-        let fits = arrangement.rect(id).is_some_and(|rect| {
-            let size = self.grid_size(rect);
-            size.columns >= MIN_COLUMNS && size.lines >= MIN_LINES
-        });
-        if !fits {
-            self.tab().root.remove(id);
-            return;
-        }
+    /// Open a pane to the right of the focused one.
+    fn open(&mut self) {
+        let id = self.next_id;
         self.next_id += 1;
+        self.strip.insert_after(self.focus, id, self.new_share());
         self.rearrange();
         if let Err(error) = self.spawn(id) {
             eprintln!("slate: could not start a shell: {error}");
-            self.tab().root.remove(id);
+            self.strip.remove(id);
             self.rearrange();
             return;
         }
@@ -413,92 +491,52 @@ impl State {
         if self.mouse.drag.is_some_and(|(pane, _)| pane == id) {
             self.mouse.drag = None;
         }
-        let Some(i) = self.tabs.iter().position(|tab| tab.root.contains(id)) else {
-            return;
-        };
-        let had_focus = id == self.focus();
-        let tab = &mut self.tabs[i];
-        if let Some(next) = tab.root.remove(id) {
-            if tab.focus == id {
-                tab.focus = next;
-            }
-        } else if self.tabs.len() > 1 {
-            self.tabs.remove(i);
-            if i < self.current || self.current == self.tabs.len() {
-                self.current -= 1;
-            }
-            if had_focus {
-                self.update_tab_views();
-            }
-        } else {
+        self.mouse.resize = None;
+        let Some(next) = self.strip.remove(id) else {
             // That was the last pane, so slate is about to quit.
             return;
-        }
+        };
+        self.slide = None;
         self.rearrange();
-        if had_focus {
+        if id == self.focus {
+            self.focus = next;
             self.report_focus(true);
+            self.update_activity();
+            self.reveal(next);
         }
     }
 
-    fn set_focus(&mut self, id: PaneId) {
-        if id != self.focus() {
+    /// Go to a pane, bringing it into view. Returns whether the strip has to move for that.
+    fn set_focus(&mut self, id: PaneId) -> bool {
+        if id != self.focus {
             self.report_focus(false);
-            self.tab().focus = id;
+            self.focus = id;
             self.report_focus(true);
+            self.update_activity();
             self.window.request_redraw();
         }
+        self.reveal(id)
     }
 
-    // --- Tabs ---
-
-    fn new_tab(&mut self) {
-        let (id, previous) = (self.next_id, self.current);
-        self.next_id += 1;
-        self.report_focus(false);
-        self.mouse.drag = None;
-        self.tabs.push(Tab::new(id));
-        self.current = self.tabs.len() - 1;
-        self.rearrange();
-        if let Err(error) = self.spawn(id) {
-            eprintln!("slate: could not start a shell: {error}");
-            self.tabs.pop();
-            self.current = previous;
-            self.rearrange();
-            self.report_focus(true);
+    /// Go to a pane by its place in the strip, if there is one there.
+    fn go_to(&mut self, index: usize) {
+        if let Some(id) = self.strip.pane(index) {
+            self.set_focus(id);
         }
     }
 
-    fn select_tab(&mut self, i: usize) {
-        if i == self.current || i >= self.tabs.len() {
-            return;
-        }
-        self.report_focus(false);
-        self.mouse.drag = None;
-        self.current = i;
-        self.update_tab_views();
-        self.rearrange();
-        self.report_focus(true);
+    fn focused_index(&self) -> usize {
+        self.strip.index(self.focus).unwrap_or(0)
     }
 
-    /// Bring the panes of a tab that is about to show up to date.
-    fn update_tab_views(&mut self) {
-        let root = &self.tabs[self.current].root;
-        for (id, pane) in &mut self.panes {
-            if root.contains(*id) {
-                pane.update_view();
-            }
-        }
-    }
+    // --- Top bar ---
 
-    /// Where the tabs are in the top bar.
-    /// Columns kept for the clock at the right of the top bar. Always enough for the longest time,
-    /// so that tabs don't move when it changes. It gets shorter when space is short, and then goes.
+    /// Columns there are for the clock, which gets shorter when space is short, and then goes.
     fn clock_columns(&self) -> usize {
-        let bar = self.window.inner_size().width as f32 - self.points(theme::TABS_LEFT);
-        let tabs = self.tabs.len() as f32 * self.points(theme::TAB_WIDTH_BY_CLOCK);
+        let bar = self.window.inner_size().width as f32 - self.points(theme::LIGHTS_WIDTH);
         words::columns()
             .into_iter()
-            .find(|columns| tabs + self.clock_width(*columns) <= bar)
+            .find(|columns| self.clock_width(*columns) <= bar)
             .unwrap_or(0)
     }
 
@@ -512,11 +550,14 @@ impl State {
 
     /// Where the top of small text goes for it to be in the middle of the top bar.
     fn top_bar_text(&self) -> f32 {
-        // Small text sits on the baseline of normal text, so its middle is lower. Capitals are
-        // about 0.7 of the font size tall.
-        let lift = self.points(0.7 * (theme::FONT_SIZE - theme::SMALL_FONT_SIZE) / 2.0);
         let space = self.points(theme::TOP_BAR) - self.renderer.text.cell_height;
-        (space / 2.0).round() - lift
+        (space / 2.0).round() - self.small_text_drop()
+    }
+
+    /// How much lower the middle of small text is than that of normal text, as it sits on the
+    /// same baseline. Capitals are about 0.7 of the font size tall.
+    fn small_text_drop(&self) -> f32 {
+        self.points(0.7 * (theme::FONT_SIZE - theme::SMALL_FONT_SIZE) / 2.0)
     }
 
     fn draw_clock(&mut self) {
@@ -535,79 +576,78 @@ impl State {
         self.renderer.small_label(&clock, [x, y], theme::CLOCK);
     }
 
-    fn tab_rects(&self) -> Vec<Rect> {
-        let gap = self.points(theme::TAB_GAP);
-        let left = self.points(theme::TABS_LEFT);
-        let bar = Rect {
-            x: left,
-            y: gap,
-            w: self.window.inner_size().width as f32
-                - left
-                - gap
-                - self.clock_width(self.clock_columns()),
-            h: self.points(theme::TOP_BAR) - 2.0 * gap,
+    // --- Overview ---
+
+    /// Where panes are in the overview. Each is as tall as its row, to be easy to click.
+    fn overview(&self) -> Overview {
+        // The gaps at the ends don't show, so this lines up with the text below.
+        let x = self.points(theme::PADDING - theme::OVERVIEW_GAP / 2.0);
+        let row = Rect {
+            x,
+            y: self.points(theme::TOP_BAR),
+            w: (self.window.inner_size().width as f32 - 2.0 * x).max(0.0),
+            h: self.points(theme::OVERVIEW_ROW),
         };
-        layout::tabs(bar, self.tabs.len(), self.points(theme::TAB_WIDTH), gap)
+        self.strip.overview(&self.frame(), row)
     }
 
-    fn draw_tabs(&mut self) {
-        /// Columns a tab's name keeps before the pill gives way.
-        const MIN_NAME: f32 = 5.0;
-        let pill_gap = self.points(theme::PILL_GAP);
-        let pill_padding = self.points(theme::PILL_PADDING);
-        let pill_radius = self.points(theme::PILL_RADIUS);
-        let padding = self.points(theme::TAB_PADDING);
-        let radius = self.points(theme::TAB_RADIUS);
-        let border = self.points(theme::BORDER_WIDTH).max(1.0);
-        let cw = self.renderer.text.small_width;
-        let y = self.top_bar_text();
-        for (i, rect) in self.tab_rects().into_iter().enumerate() {
-            let color = if i == self.current {
-                self.renderer.card(rect, radius, theme::TAB);
-                theme::FOREGROUND
-            } else {
-                theme::INFO
-            };
-            self.renderer.outline(rect, radius, border);
-            let Some(pane) = self.panes.get(&self.tabs[i].focus) else {
+    /// Returns when the next frame is due, if something is pulsing.
+    fn draw_overview(&mut self) -> Option<Instant> {
+        let overview = self.overview();
+        let middle = |rect: Rect, h: f32| Rect {
+            y: rect.y + ((rect.h - h) / 2.0).round(),
+            h,
+            ..rect
+        };
+        let gap = self.points(theme::OVERVIEW_GAP);
+        let time = self.opened.elapsed().as_secs_f32() / theme::PULSE.as_secs_f32();
+        let glow = 0.5 - 0.5 * (time * std::f32::consts::TAU).cos();
+        let mut pulsing = false;
+        for (id, rect) in overview.panes {
+            let Some(pane) = self.panes.get(&id) else {
                 continue;
             };
-            let mut room = rect.w - 2.0 * padding;
-
-            // The focused pane's agent, or else the one in the oldest pane that has one.
-            let agent = pane.info.agent.or_else(|| {
-                let root = &self.tabs[i].root;
-                let agents = self.panes.iter().filter(|(id, _)| root.contains(**id));
-                let agents = agents.filter_map(|(id, pane)| Some((id, pane.info.agent?)));
-                agents.min_by_key(|(id, _)| **id).map(|(_, agent)| agent)
-            });
-            if let Some(agent) = agent {
-                let w = agent.label.len() as f32 * cw + 2.0 * pill_padding;
-                // The name matters more when space is short.
-                if room - w >= MIN_NAME * cw {
-                    let pill = Rect {
-                        x: rect.x + rect.w - pill_gap - w,
-                        y: rect.y + pill_gap,
-                        w,
-                        h: rect.h - 2.0 * pill_gap,
-                    };
-                    self.renderer.card(pill, pill_radius, agent.color);
-                    let text = [pill.x + pill_padding, y];
-                    self.renderer
-                        .small_label(agent.label, text, theme::BACKGROUND);
-                    room = pill.x - padding - (rect.x + padding);
+            let focused = id == self.focus;
+            let idle = if focused {
+                theme::IDLE_FOCUSED
+            } else {
+                theme::IDLE
+            };
+            let color = match pane.activity.status {
+                Status::Idle => idle,
+                Status::Finished => theme::FINISHED,
+                Status::Working => {
+                    pulsing = true;
+                    let color = pane.info.agent.map_or(theme::WORKING, |agent| agent.color);
+                    theme::blend(theme::IDLE, color, 0.25 + 0.75 * glow)
                 }
-            }
-            let columns = (room / cw) as usize;
-            let fitted =
-                |name: &str| -> Vec<char> { info::fit_start(name, columns).chars().collect() };
-            let new = fitted(pane.name());
-            let old = pane.old_name.as_deref().map_or(new.clone(), fitted);
-            let name = pane.name_swap.left_aligned(&old, &new, ' ');
-            let name: String = name.into_iter().collect();
-            self.renderer
-                .small_label(&name, [rect.x + padding, y], color);
+            };
+            let h = self.points(if focused {
+                theme::OVERVIEW_FOCUSED
+            } else {
+                theme::OVERVIEW_PANE
+            });
+            // Half of the gap on each side, but never so much that nothing is left.
+            let inset = (gap / 2.0).min(rect.w / 4.0);
+            let bar = Rect {
+                x: rect.x + inset,
+                w: rect.w - 2.0 * inset,
+                ..middle(rect, h)
+            };
+            self.renderer.card(bar, h.min(bar.w) / 2.0, color);
         }
+        if let Some(window) = overview.window {
+            let (reach, radius) = (gap / 2.0, self.points(theme::OVERVIEW_FRAME_RADIUS));
+            let frame = Rect {
+                x: (window.x - reach).round(),
+                w: (window.w + 2.0 * reach).round(),
+                ..middle(window, self.points(theme::OVERVIEW_FRAME))
+            };
+            let width = self.points(1.0).max(1.0);
+            self.renderer
+                .outline(frame, radius, width, theme::OVERVIEW_OUTLINE);
+        }
+        (pulsing && !self.covered).then(|| Instant::now() + theme::PULSE_STEP)
     }
 
     /// Tell the focused program it gained or lost focus, if it asked to know.
@@ -628,13 +668,9 @@ impl State {
             return;
         };
         match event {
-            Event::Title(title) => {
-                if pane.title_changed(&title) {
-                    self.window.request_redraw();
-                }
-            }
             Event::Wakeup => {
-                if self.arrangement.rect(id).is_some() {
+                pane.activity.output(Instant::now());
+                if self.visible(id) {
                     self.window.request_redraw();
                 }
                 // Changing folder or branch ends with a new prompt, so output is the cue to look.
@@ -661,6 +697,29 @@ impl State {
                 self.window.request_redraw();
             }
         }
+        self.fit_agents();
+    }
+
+    /// Give agents the space of the info row, and take it back after. Returns whether any pane
+    /// changed.
+    fn fit_agents(&mut self) -> bool {
+        let changed = self.panes.values().any(|p| p.bare != p.has_agent());
+        if changed {
+            self.rearrange();
+        }
+        changed
+    }
+
+    /// Work out again which panes are working, and when to next do so.
+    fn update_activity(&mut self) {
+        let window_focused = self.window.has_focus();
+        for (id, pane) in &mut self.panes {
+            if pane.update_activity(window_focused && *id == self.focus) {
+                self.window.request_redraw();
+            }
+        }
+        let next = self.panes.values().filter_map(|pane| pane.activity.next());
+        self.activity_due = next.min();
     }
 
     // --- Window events ---
@@ -670,16 +729,22 @@ impl State {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(size) => {
                 self.renderer.resize(size.width, size.height);
-                self.rearrange();
+                self.fit_window();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.renderer.set_scale(scale_factor as f32);
-                self.rearrange();
+                self.fit_window();
             }
-            WindowEvent::Occluded(false) => self.window.request_redraw(),
+            WindowEvent::Occluded(covered) => {
+                self.covered = covered;
+                if !covered {
+                    self.window.request_redraw();
+                }
+            }
             WindowEvent::Focused(focused) => {
                 self.report_focus(focused);
                 self.update_info();
+                self.update_activity();
                 self.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -692,26 +757,34 @@ impl State {
                 ElementState::Pressed => self.mouse_pressed(button),
                 ElementState::Released => self.mouse_released(button),
             },
-            WindowEvent::MouseWheel { delta, .. } => self.scrolled(delta),
+            WindowEvent::MouseWheel { delta, phase, .. } => self.scrolled(delta, phase),
             _ => {}
         }
     }
 
     fn draw(&mut self) {
-        if let Some(due) = self.update_views() {
+        let sliding = self.advance_slide();
+        let mut wait = self.update_views();
+        // That can find that an agent has just quit.
+        if self.fit_agents() {
+            wait = self.update_views();
+        }
+        if let Some(due) = wait {
             self.redraw_due = Some(due);
             return;
         }
         let window_focused = self.window.has_focus();
-        let field_gap = self.field_gap();
 
         self.renderer.begin();
         for (id, rect) in self.arrangement.panes.clone() {
+            if !self.visible(id) {
+                continue;
+            }
             self.draw_info(id, rect);
             let Some(pane) = self.panes.get(&id) else {
                 continue;
             };
-            let origin = self.origin(rect, pane.size);
+            let origin = self.origin(rect, pane);
             let output_shift = self.output_shift(pane);
             let ch = pane.size.cell_height as f32;
             let outside = self.points(theme::PADDING) - self.points(theme::BOX_PADDING);
@@ -732,7 +805,7 @@ impl State {
                 origin,
                 focused: window_focused && id == self.focus(),
                 view: &pane.view,
-                field_gap,
+                field_gap: self.field_gap(pane.bare),
                 output_shift,
             });
             drop(term);
@@ -740,38 +813,31 @@ impl State {
                 self.renderer.fade(rect);
             }
         }
-        // Lines that reach the top bar fade out below it.
-        let top = self.arrangement.panes.iter().map(|(_, rect)| rect.y);
-        let top = top.fold(f32::INFINITY, f32::min);
         let fade = self.points(theme::DIVIDER_FADE);
         for divider in &self.arrangement.dividers {
-            let reaches_top = divider.h > divider.w && divider.y <= top;
-            let fade = if reaches_top {
-                fade.min(divider.h)
-            } else {
-                0.0
-            };
-            self.renderer.divider(*divider, fade);
+            self.renderer.divider(*divider, fade.min(divider.h));
         }
-        if let Some(next) = self.next_swap() {
+        let pulse = self.draw_overview();
+        if let Some(next) = self.next_swap().into_iter().chain(pulse).min() {
             self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
         }
-        self.draw_tabs();
         self.draw_clock();
         self.window.pre_present_notify();
-        if !self.renderer.present() {
+        if !self.renderer.present() || sliding {
             self.window.request_redraw();
         }
     }
 
-    /// Work out what every pane of the current tab shows. If a command was only just submitted, returns when to
+    /// Work out what every pane shows. If a command was only just submitted, returns when to
     /// draw instead, leaving the last frame up until then.
     fn update_views(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let mut wait = None;
         let mut views = Vec::new();
-        for (id, pane) in &mut self.panes {
-            if self.arrangement.rect(*id).is_none() {
+        let visible: Vec<_> = self.panes.keys().map(|id| self.visible(*id)).collect();
+        for ((id, pane), visible) in self.panes.iter_mut().zip(visible) {
+            if !visible {
+                pane.update_view();
                 continue;
             }
             let view = View::new(&pane.term.lock(), &pane.view);
@@ -805,12 +871,6 @@ impl State {
     /// When to draw the next letter of any text that is changing.
     fn next_swap(&self) -> Option<Instant> {
         let clock = self.clock.width().max(self.old_clock.width());
-        let tab = self.points(theme::TAB_WIDTH) / self.renderer.text.small_width;
-        let names = self.panes.values().filter_map(|pane| {
-            let length = |name: &str| name.chars().count().min(tab as usize);
-            let old = length(pane.old_name.as_deref()?);
-            pane.name_swap.next(old.max(length(pane.name())))
-        });
         let panes = self.panes.values().filter_map(|pane| {
             let length = |info: &Info| {
                 let branch = info.branch.as_deref().unwrap_or_default();
@@ -820,12 +880,13 @@ impl State {
             pane.info_swap.next(length)
         });
         let clock = self.clock_swap.next(clock);
-        panes.chain(names).chain(clock).min()
+        panes.chain(clock).min()
     }
 
-    /// The folder and branch at the bottom of a pane, with the input field below them.
+    /// The folder and branch at the bottom of a pane, with the input field below them. Agents have
+    /// their own idea of where they are, so they go without.
     fn draw_info(&mut self, id: PaneId, rect: Rect) {
-        let Some(pane) = self.panes.get(&id) else {
+        let Some(pane) = self.panes.get(&id).filter(|pane| !pane.bare) else {
             return;
         };
         let cw = self.renderer.text.cell_width;
@@ -871,18 +932,16 @@ impl State {
             _ => String::new(),
         };
         match (self.modifiers, letter.as_str(), key) {
-            (CMD, "d", _) => self.split(Split::Vertical),
-            (CMD_SHIFT, "d", _) => self.split(Split::Horizontal),
+            (CMD, "d", _) => self.open(),
             (CMD, "w", _) => self.close(self.focus()),
-            (CMD, "t", _) => self.new_tab(),
             (CMD_SHIFT, "[" | "{", _) => {
-                self.select_tab((self.current + self.tabs.len() - 1) % self.tabs.len());
+                self.go_to((self.focused_index() + self.strip.len() - 1) % self.strip.len());
             }
-            (CMD_SHIFT, "]" | "}", _) => self.select_tab((self.current + 1) % self.tabs.len()),
-            // The last tab, however many there are.
-            (CMD, "9", _) => self.select_tab(self.tabs.len() - 1),
+            (CMD_SHIFT, "]" | "}", _) => self.go_to((self.focused_index() + 1) % self.strip.len()),
+            // The last pane, however many there are.
+            (CMD, "9", _) => self.go_to(self.strip.len() - 1),
             (CMD, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8", _) => {
-                self.select_tab(usize::from(letter.as_bytes()[0] - b'1'));
+                self.go_to(usize::from(letter.as_bytes()[0] - b'1'));
             }
             (CMD, "c", _) => {
                 let text = self
@@ -901,26 +960,20 @@ impl State {
                     self.type_bytes(input::paste(&text, pane.mode()));
                 }
             }
-            (CMD_ALT, _, Key::Named(NamedKey::ArrowLeft)) => self.focus_towards(Direction::Left),
-            (CMD_ALT, _, Key::Named(NamedKey::ArrowRight)) => self.focus_towards(Direction::Right),
-            (CMD_ALT, _, Key::Named(NamedKey::ArrowUp)) => self.focus_towards(Direction::Up),
-            (CMD_ALT, _, Key::Named(NamedKey::ArrowDown)) => self.focus_towards(Direction::Down),
+            (CMD_ALT, _, Key::Named(NamedKey::ArrowLeft)) => {
+                self.go_to(self.focused_index().saturating_sub(1));
+            }
+            (CMD_ALT, _, Key::Named(NamedKey::ArrowRight)) => self.go_to(self.focused_index() + 1),
             _ => return false,
         }
         true
-    }
-
-    fn focus_towards(&mut self, direction: Direction) {
-        let divider = self.divider();
-        if let Some(id) = self.arrangement.neighbour(self.focus(), direction, divider) {
-            self.set_focus(id);
-        }
     }
 
     fn type_bytes(&mut self, bytes: Vec<u8>) {
         if let Some(pane) = self.panes.get(&self.focus()) {
             pane.write_input(bytes);
             self.window.request_redraw();
+            self.reveal(self.focus);
         }
     }
 
@@ -936,13 +989,13 @@ impl State {
     fn cell(&self, id: PaneId) -> Option<Cell> {
         let (rect, pane) = (self.arrangement.rect(id)?, self.panes.get(&id)?);
         let size = pane.size;
-        let [left, top] = self.origin(rect, size);
+        let [left, top] = self.origin(rect, pane);
         let y = self.mouse.y - top;
         let ch = size.cell_height as f32;
         let shift = self.output_shift(pane);
         let row = match pane.view.field_row() {
             Some(field) if self.mouse.y >= self.info_top(rect, pane) => {
-                (((y - self.field_gap()) / ch) as usize).max(field)
+                (((y - self.field_gap(pane.bare)) / ch) as usize).max(field)
             }
             Some(field) => (((y - shift) / ch) as usize).min(field.saturating_sub(1)),
             None => ((y - shift) / ch) as usize,
@@ -973,18 +1026,33 @@ impl State {
         let (x, y) = (self.mouse.x, self.mouse.y);
         if y < self.points(theme::TOP_BAR) {
             if button == MouseButton::Left {
-                let tab = self.tab_rects().iter().position(|rect| rect.contains(x, y));
-                if let Some(i) = tab {
-                    self.select_tab(i);
-                }
                 let _ = self.window.drag_window();
             }
+            return;
+        }
+        if y < self.frame().area.y {
+            if button == MouseButton::Left
+                && let Some(id) = self.overview().at(x)
+            {
+                self.set_focus(id);
+            }
+            return;
+        }
+        if button == MouseButton::Left
+            && let Some(line) = self.divider_under_mouse()
+        {
+            self.slide = None;
+            let frame = self.frame();
+            self.mouse.resize = Some(self.strip.start_resize(line, x, &frame));
             return;
         }
         let Some(id) = self.arrangement.at(x, y) else {
             return;
         };
-        self.set_focus(id);
+        if id != self.focus && self.set_focus(id) {
+            // It is about to move from under the mouse, so this only brings it into view.
+            return;
+        }
         let (Some(cell), Some(pane)) = (self.cell(id), self.panes.get(&id)) else {
             return;
         };
@@ -1025,10 +1093,19 @@ impl State {
     fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
         (self.mouse.x, self.mouse.y) = (position.x as f32, position.y as f32);
 
+        if let Some(resize) = self.mouse.resize {
+            let frame = self.frame();
+            self.strip.resize(&resize, self.mouse.x, &frame);
+            self.rearrange();
+            return;
+        }
+
         let drag = self.mouse.drag;
-        let in_top_bar = self.mouse.y < self.points(theme::TOP_BAR);
-        let cursor = if in_top_bar && drag.is_none() {
+        let above_panes = self.mouse.y < self.frame().area.y;
+        let cursor = if above_panes && drag.is_none() {
             CursorIcon::Default
+        } else if drag.is_none() && self.divider_under_mouse().is_some() {
+            CursorIcon::ColResize
         } else {
             CursorIcon::Text
         };
@@ -1072,7 +1149,16 @@ impl State {
         }
     }
 
+    fn divider_under_mouse(&self) -> Option<usize> {
+        let reach = self.points(theme::DIVIDER_REACH);
+        self.arrangement
+            .divider_at(self.mouse.x, self.mouse.y, reach)
+    }
+
     fn mouse_released(&mut self, button: MouseButton) {
+        if button == MouseButton::Left && self.mouse.resize.take().is_some() {
+            return;
+        }
         let Some((id, held)) = self.mouse.drag else {
             return;
         };
@@ -1102,7 +1188,25 @@ impl State {
         }
     }
 
-    fn scrolled(&mut self, delta: MouseScrollDelta) {
+    fn scrolled(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        let (x, y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (x * 3.0 * self.renderer.text.cell_width, y),
+            MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
+        };
+        // A swipe keeps to the direction it starts in.
+        if phase == TouchPhase::Started || matches!(delta, MouseScrollDelta::LineDelta(..)) {
+            self.mouse.sideways = None;
+        }
+        if x != 0.0 || y != 0.0 {
+            self.mouse.sideways.get_or_insert(x.abs() > y.abs());
+        }
+        if self.mouse.sideways == Some(true) {
+            if self.mouse.resize.is_none() && self.mouse.drag.is_none() {
+                self.slide = None;
+                self.scroll_to(self.strip.scroll - x);
+            }
+            return;
+        }
         let Some(id) = self.arrangement.at(self.mouse.x, self.mouse.y) else {
             return;
         };

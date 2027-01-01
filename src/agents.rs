@@ -1,5 +1,6 @@
-//! Recognises the AI agents that run in a terminal, to label tabs with them.
+//! Recognises the AI agents that run in a terminal, and whether they are working.
 
+use std::path::Path;
 use std::ptr::null_mut;
 
 use crate::theme::{AGENTS, Agent};
@@ -25,6 +26,25 @@ fn find(name: &str, arguments: &[String]) -> Option<&'static Agent> {
         let script = file_name(script);
         named(script.split_once('.').map_or(script, |(stem, _)| stem))
     })
+}
+
+/// Whether an agent says it is working. Only Claude does, in a small file for each session. That
+/// isn't a documented feature, so this has to cope with it changing or going away.
+pub fn working(agent: &Agent, pid: libc::pid_t) -> Option<bool> {
+    if agent.command != "claude" {
+        return None;
+    }
+    let home = std::env::var_os("HOME")?;
+    let file = Path::new(&home).join(format!(".claude/sessions/{pid}.json"));
+    Some(status(&std::fs::read_to_string(file).ok()?)? == "busy")
+}
+
+/// The status in a session file. Quotes within other values are escaped, so they can't be mistaken
+/// for it.
+fn status(session: &str) -> Option<&str> {
+    let (_, rest) = session.split_once("\"status\"")?;
+    let value = rest.trim_start().strip_prefix(':')?.trim_start();
+    Some(value.strip_prefix('"')?.split_once('"')?.0)
 }
 
 fn file_name(path: &str) -> &str {
@@ -88,37 +108,50 @@ fn parse_arguments(buffer: &[u8]) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
-    fn label(name: &str, arguments: &[&str]) -> Option<&'static str> {
+    fn command(name: &str, arguments: &[&str]) -> Option<&'static str> {
         let arguments: Vec<String> = arguments.iter().map(|arg| arg.to_string()).collect();
-        find(name, &arguments).map(|agent| agent.label)
+        find(name, &arguments).map(|agent| agent.command)
     }
 
     #[test]
     fn programs() {
-        assert_eq!(label("claude", &["claude"]), Some("Claude"));
-        assert_eq!(label("opencode", &[]), Some("OpenCode"));
-        assert_eq!(label("zsh", &["-zsh"]), None);
+        assert_eq!(command("claude", &["claude"]), Some("claude"));
+        assert_eq!(command("opencode", &[]), Some("opencode"));
+        assert_eq!(command("zsh", &["-zsh"]), None);
     }
 
     #[test]
     fn scripts() {
-        assert_eq!(label("node", &["node", "/x/bin/codex"]), Some("Codex"));
+        assert_eq!(command("node", &["node", "/x/bin/codex"]), Some("codex"));
         assert_eq!(
-            label("node", &["node", "--no-warnings", "/x/codex.js", "hi"]),
-            Some("Codex")
+            command("node", &["node", "--no-warnings", "/x/codex.js", "hi"]),
+            Some("codex")
         );
         assert_eq!(
-            label("python3.12", &["/x/python3.12", "/x/bin/aider"]),
-            Some("Aider")
+            command("python3.12", &["/x/python3.12", "/x/bin/aider"]),
+            Some("aider")
         );
-        assert_eq!(label("node", &["/x/bin/cursor-agent"]), Some("Cursor"));
+        assert_eq!(
+            command("node", &["/x/bin/cursor-agent"]),
+            Some("cursor-agent")
+        );
     }
 
     #[test]
     fn only_the_program_itself_counts() {
-        assert_eq!(label("vim", &["vim", "codex"]), None);
-        assert_eq!(label("node", &["node", "server.js", "codex"]), None);
-        assert_eq!(label("node", &["node", "/x/codex/server.js"]), None);
+        assert_eq!(command("vim", &["vim", "codex"]), None);
+        assert_eq!(command("node", &["node", "server.js", "codex"]), None);
+        assert_eq!(command("node", &["node", "/x/codex/server.js"]), None);
+    }
+
+    #[test]
+    fn session_status() {
+        let session = r#"{"pid":1,"name":"a \"status\":\"idle\" b","status":"busy","at":2}"#;
+        assert_eq!(status(session), Some("busy"));
+        assert_eq!(status("{\n  \"status\": \"idle\"\n}"), Some("idle"));
+        assert_eq!(status(r#"{"pid":1}"#), None);
+        assert_eq!(status(r#"{"status":3}"#), None);
+        assert_eq!(status(""), None);
     }
 
     #[test]

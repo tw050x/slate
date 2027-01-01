@@ -54,11 +54,9 @@ if [[ -o interactive ]]; then
     zle reset-prompt
   }
 
-  # Leave another gap between the command and its output, and name the tab after the command.
+  # Leave another gap between the command and its output.
   _slate_preexec() {
     _slate_open=0
-    local sent=${1:-${3-}}
-    [[ -n $sent ]] && print -rn -- $'\e]2;slate:command '${sent//[[:cntrl:]]/ }$'\a'
     print -rn -- $'\e]8;;slate:end\a \e]8;;\a\n'
   }
 

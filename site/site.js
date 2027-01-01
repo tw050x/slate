@@ -1,5 +1,6 @@
-// The windows on the page: each slide is a small script of commands, typed and answered as slate
-// would. One clock drives the typing and the dot that fills up, so they always agree.
+// The window on the page: one strip of columns, where everything happens at the same time and the
+// window slides to where you are needed. One clock drives it all, and the dots that fill up, so
+// they always agree.
 
 import { inWords, pick } from './words.js';
 
@@ -9,16 +10,16 @@ const ENTER = 420; // from the last letter to return
 const LINE = 90; // between lines of output
 const READ = 1300; // after a command's output
 const LEAD_IN = 1300;
-const LEAD_OUT = 1900;
-const SWAP = 14; // ms a letter, when a name or the time changes
+const LEAD_OUT = 2600;
+const ARRIVE = 900; // from starting to slide to starting to type
+const FADE = 450; // at the very end
+const SWAP = 14; // ms a letter, when the time changes
+const NOTICEABLE = 500; // how long work has to take before the overview shows it, as in src/activity.rs
 
-// Agents that a tab says are running in it, by the command that starts them, as in src/theme.rs.
+// What each agent's column pulses in, as in src/theme.rs, and the prompt it has of its own.
 const AGENTS = {
-  claude: ['Claude', '#d97757'],
-  codex: ['Codex', '#dfe2e6'],
-  gemini: ['Gemini', '#7baaf7'],
-  opencode: ['OpenCode', '#fab283'],
-  aider: ['Aider', '#4ade80'],
+  claude: { color: '#d97757', prompt: '❯ ' },
+  codex: { color: '#dfe2e6', prompt: '› ' },
 };
 
 // A radio signal: static, then what it says, a letter at a time.
@@ -33,67 +34,75 @@ const decoded = [...MESSAGE].map((_, i) => [['> ', 'grey'], [MESSAGE.slice(0, i 
 
 // A sonar screen: each time the beam comes round, whatever is out there has come closer.
 const TURN = 14;
-const sonar = Array.from({ length: TURN * 5 }, (_, t) => {
-  const beam = (t / TURN) * 2 * Math.PI;
-  const turn = Math.floor((t + TURN - 11) / TURN);
-  const [blipX, blipY] = [[7, -4], [6, -3], [4, -2], [3, -2], [2, -1], [1, 0]][turn];
+const SWEEP = 200; // ms a step
+function sonar(step, steps) {
+  const beam = (step / TURN) * 2 * Math.PI;
+  const near = Math.floor((step + TURN - 11) / TURN) / Math.floor((steps + TURN - 11) / TURN);
+  const [blipX, blipY] = [Math.round(7 - 6 * near), Math.round(-4 + 4 * near)];
   const rows = [];
   for (let y = -4; y <= 4; y++) {
-    const row = [];
     for (let x = -9; x <= 9; x++) {
       const distance = Math.hypot(x / 2, y);
-      const behind = (beam - Math.atan2(y, x / 2) + 4 * Math.PI) % (2 * Math.PI);
-      if (x === 0 && y === 0) row.push(['▮', 'green']);
-      else if (x === blipX && y === blipY) row.push(['●', 'yellow']);
-      else if (distance > 4.3) row.push([' ', '']);
-      else if (behind < 0.45) row.push(['•', 'green']);
-      else row.push(['·', behind < 1.3 ? 'green' : 'grey']);
+      const behind = (beam - Math.atan2(y, x / 2) + 40 * Math.PI) % (2 * Math.PI);
+      if (x === 0 && y === 0) rows.push(['▮', 'green']);
+      else if (x === blipX && y === blipY) rows.push(['●', 'yellow']);
+      else if (distance > 4.3) rows.push([' ', '']);
+      else if (behind < 0.45) rows.push(['•', 'green']);
+      else rows.push(['·', behind < 1.3 ? 'green' : 'grey']);
     }
-    rows.push(row, [['\n', '']]);
+    rows.push(['\n', '']);
   }
-  return rows.slice(0, -1).flat();
-});
+  return rows.slice(0, -1);
+}
 
-// Each pane is where it is, and each step is which pane, what is typed and what comes back. Output
-// is lines of text, or of [text, colour] pieces. `frames` are shown one after another in the same
-// place, and `after` waits before a line. Something left `running` doesn't hold up the next step.
-// `tabs` are the ones in the background.
-const SLIDES = [
+// Folder and branch of each column.
+const [LAMP, SONAR, FAR] = [0, 1, 2];
+const COLUMNS = [['~/lighthouse', 'fog'], ['~/lighthouse', 'fog'], ['~', '']];
+
+// Each stop is the column to slide to, and what is typed there and comes back. Output is lines of
+// text, or of [text, colour] pieces. `frames` are shown one after another in the same place, and
+// `after` waits before a line. Agents think for a while first, and with `leave` you don't wait for
+// them. `ask` is typed to the agent that is already there.
+const STOPS = [
   {
-    tabs: ['codex', 'gemini'],
-    panes: [['~/lighthouse', 'fog']],
+    column: LAMP,
     steps: [
-      [0, 'git blame lamp.rs', [
+      { type: 'git blame lamp.rs', lines: [
         [['3f1c09e ', 'yellow'], ['(you     2026) ', 'grey'], ['lamp.light();']],
         [['88d02ab ', 'yellow'], ['(you     2026) ', 'grey'], ['lamp.turn();']],
         [['0000000 ', 'red'], ['(nobody  1899) ', 'grey'], ['lamp.answer();']],
-      ]],
-      [0, 'radio --tune 2182kHz | morse --decode', [{ frames: signal, every: 90 }, { frames: decoded, every: 95 }]],
-      [0, 'claude -p "who wrote line 3?"', [
-        { after: 1100, line: [['⏺ ', 'green'], ['Nobody did. It was there before the file was.']] },
-        { after: 700, line: [['⏺ ', 'green'], ['I would leave the lamp on.']] },
-      ]],
+      ] },
+      { type: 'radio --tune 2182kHz | morse --decode', lines: [{ frames: signal, every: 90 }, { frames: decoded, every: 95 }] },
+      { type: 'claude "who wrote line 3?"', think: 8200, leave: true, lines: [
+        [['⏺ ', 'green'], ['Nobody did. It was there before the file was.']],
+      ] },
     ],
   },
   {
-    layout: 'columns',
-    tabs: ['opencode', 'aider'],
-    panes: [['~/lighthouse', 'fog'], ['~', '']],
+    column: FAR,
     steps: [
-      [0, 'sonar --watch', [{ frames: sonar, every: 200 }], 'running'],
-      [1, 'ssh the-other-light', [
+      { type: 'ssh the-other-light', lines: [
         { after: 500, line: 'The host key is not known.' },
         [['SHA256:', 'grey'], ['it+is+the+same+as+yours', 'yellow']],
         { after: 900, line: [['Connected.', 'green']] },
-      ]],
-      [1, 'who', [
+      ] },
+      { type: 'who', lines: [
         'you   tty1   tonight',
         [['you   tty2   1899', 'red']],
-      ]],
-      [1, 'codex exec "who is on tty2?"', [
-        { after: 1000, line: [['• ', 'grey'], ['You are.']] },
-        { after: 700, line: [['• ', 'grey'], ['You have been for 127 years.']] },
-      ]],
+      ] },
+      { type: 'codex "who is on tty2?"', think: 2400, lines: [
+        [['• ', 'grey'], ['You are.']],
+        { after: 900, line: [['• ', 'grey'], ['You have been for 127 years.']] },
+      ] },
+    ],
+  },
+  {
+    column: LAMP,
+    steps: [
+      { ask: 'should i turn the lamp off?', think: 2600, lines: [
+        [['⏺ ', 'green'], ['I would leave it on.']],
+        { after: 1000, line: [['⏺ ', 'green'], ['Something is steering by it.']] },
+      ] },
     ],
   },
 ];
@@ -128,165 +137,224 @@ function change(node, to, right) {
   }, SWAP);
 }
 
-class Slide {
-  constructor({ layout = '', tabs, panes, steps }) {
-    this.tab = element('span', 'name');
-    this.pill = element('span', 'pill');
-    const others = tabs.map((agent) => {
-      const pill = element('span', 'pill');
-      this.name(pill, agent);
-      return element('span', 'tab other', element('span', 'name', agent), pill);
-    });
-    this.clock = element('span', 'clock', time());
-    this.panes = panes.map(([folder, branch]) => {
-      const output = element('div', 'output');
-      const typed = element('span');
-      const input = element('div', 'input',
-        element('p', '', `${folder}  `, element('span', 'red', branch)),
-        element('p', '', '→ ', typed, element('span', 'cursor')));
-      return { folder, output, typed, node: element('div', 'pane', output, input) };
-    });
-    const lights = element('span', 'lights', element('i'), element('i'), element('i'));
-    this.node = element('div', 'window',
-      element('div', 'bar', lights, element('span', 'tab', this.tab, this.pill), ...others, this.clock),
-      element('div', `panes ${layout}`, ...this.panes.map((pane) => pane.node)));
-    this.plan(steps);
-    this.reset();
-  }
+function line(content) {
+  if (typeof content === 'string') return element('div', 'line', content);
+  return element('div', 'line', ...content.map(([text, color]) => element('span', color, text)));
+}
 
-  // Work out in advance when everything happens, which also says how long the slide lasts.
-  plan(steps) {
-    this.events = [];
-    let at = LEAD_IN;
-    let end = 0;
-    const then = (wait, run) => this.events.push([(at += wait), run]);
-    for (const [index, command, lines, running] of steps) {
-      const pane = this.panes[index];
-      then(0, () => this.focus(pane));
-      [...command].forEach((letter, i) => {
-        const uneven = ((i * 37 + command.length * 11) % 50) - 20; // the same every time round
-        then(TYPE + uneven + (letter === ' ' ? 40 : 0), () => pane.typed.append(letter));
-      });
-      then(ENTER, () => this.send(pane, command, running));
-      const sent = at;
-      for (const line of lines) {
-        if (line.frames) {
-          const place = this.line('');
-          then(LINE, () => pane.output.append(place));
-          for (const frame of line.frames) then(line.every, () => place.replaceChildren(...this.line(frame).childNodes));
-        } else {
-          then(line.after ?? LINE, () => pane.output.append(this.line(line.line ?? line)));
-        }
-      }
-      // An agent that has answered is gone again by the time the next thing is typed.
-      if (AGENTS[command.split(' ')[0]]) then(LINE * 4, () => this.name(this.pill));
-      end = Math.max(end, at);
-      if (running) at = sent;
-      at += READ;
-    }
-    this.events.sort(([a], [b]) => a - b);
-    this.length = end + LEAD_OUT;
-  }
-
-  focus(pane) {
-    for (const each of this.panes) each.node.classList.toggle('focus', each === pane);
-  }
-
-  send(pane, command, running) {
-    const now = new Date().toLocaleTimeString('en-GB', { hour12: false });
-    pane.typed.textContent = '';
-    pane.node.classList.toggle('running', Boolean(running));
-    pane.output.append(element('div', 'sent',
-      element('small', '', element('time', '', now), `  ${pane.folder}`), `→ ${command}`));
-    change(this.tab, command);
-    this.name(this.pill, command.split(' ')[0]);
-  }
-
-  // Show an agent in a tab's pill, or nothing for any other command.
-  name(pill, command) {
-    const [label, color] = AGENTS[command] ?? ['', ''];
-    pill.textContent = label;
-    pill.style.background = color;
-  }
-
-  line(line) {
-    if (typeof line === 'string') return element('div', 'line', line);
-    return element('div', 'line', ...line.map(([text, color]) => element('span', color, text)));
+// One column: a shell, or the agent that is running in it.
+class Column {
+  constructor([folder, branch]) {
+    this.folder = folder;
+    this.output = element('div', 'output');
+    this.typed = element('span');
+    this.asked = element('span');
+    this.prompt = element('span');
+    const input = element('div', 'input',
+      element('p', '', `${folder}  `, element('span', 'red', branch)),
+      element('p', '', '→ ', this.typed, element('span', 'cursor')));
+    const agent = element('div', 'ask', this.prompt, this.asked, element('span', 'cursor'));
+    this.node = element('div', 'pane', this.output, input, agent);
+    this.bar = element('i');
   }
 
   reset() {
-    this.next = 0;
-    clearInterval(this.tab.swap);
-    this.tab.textContent = this.panes[0].folder.split('/').pop();
-    this.name(this.pill);
-    for (const pane of this.panes) {
-      pane.output.replaceChildren();
-      pane.node.classList.remove('running');
-      pane.typed.textContent = '';
-    }
-    this.focus(this.panes[0]);
+    this.output.replaceChildren();
+    this.typed.textContent = '';
+    this.asked.textContent = '';
+    this.node.classList.remove('running', 'agent', 'focus');
+    this.bar.className = '';
   }
 
-  // Catch up with everything due by `elapsed`.
-  run(elapsed) {
-    while (this.next < this.events.length && this.events[this.next][0] <= elapsed) this.events[this.next++][1]();
+  focus(focused) {
+    this.node.classList.toggle('focus', focused);
+    this.bar.classList.toggle('focus', focused);
+    if (focused) this.bar.classList.remove('finished');
+  }
+
+  send(command) {
+    const now = new Date().toLocaleTimeString('en-GB', { hour12: false });
+    const agent = AGENTS[command.split(' ')[0]];
+    this.typed.textContent = '';
+    this.node.classList.add('running');
+    this.node.classList.toggle('agent', Boolean(agent));
+    this.prompt.textContent = agent?.prompt ?? '';
+    this.bar.style.setProperty('--working', agent?.color ?? 'var(--blue)');
+    this.output.append(element('div', 'sent',
+      element('small', '', element('time', '', now), `  ${this.folder}`), `→ ${command}`));
+  }
+
+  ask(question) {
+    this.asked.textContent = '';
+    this.output.append(element('div', 'asked', this.prompt.textContent, question));
+  }
+
+  work() {
+    this.bar.classList.add('working');
+  }
+
+  // Green until you have been to look.
+  finish() {
+    const unseen = this.bar.classList.contains('working') && !this.bar.classList.contains('focus');
+    this.bar.classList.remove('working');
+    this.bar.classList.toggle('finished', unseen);
+    if (!this.node.classList.contains('agent')) this.node.classList.remove('running');
   }
 }
 
-const slides = SLIDES.map((slide) => new Slide(slide));
-document.getElementById('stage').append(...slides.map((slide) => slide.node));
-const dots = slides.map((_, i) => {
+const columns = COLUMNS.map((column) => new Column(column));
+const clock = element('span', 'clock', time());
+const strip = element('div', 'strip', ...columns.map((column) => column.node));
+const view = element('b');
+const overview = element('div', 'overview', ...columns.map((column) => column.bar), view);
+const lights = element('span', 'lights', element('i'), element('i'), element('i'));
+document.getElementById('stage').append(
+  element('div', 'window', element('div', 'bar', lights, clock), overview, element('div', 'panes', strip)));
+
+// Slide no further than it takes to see all of a column, as the app does.
+let shown = columns[LAMP];
+let scroll = 0;
+function reveal(column) {
+  shown = column;
+  const [whole, width] = [strip.scrollWidth, strip.clientWidth];
+  const { offsetLeft: left, offsetWidth } = column.node;
+  scroll = Math.max(0, Math.min(Math.max(scroll, left + offsetWidth - width), left, whole - width));
+  strip.style.transform = `translateX(${-scroll}px)`;
+  columns.forEach(({ node, bar }) => (bar.style.flexGrow = node.offsetWidth));
+  view.style.left = `calc(${(scroll / whole) * 100}% - 1.5px)`;
+  view.style.width = `calc(${(width / whole) * 100}% + 3px)`;
+}
+
+// Work out in advance when everything happens, which also says how long each stop lasts.
+const events = [];
+const stops = [];
+let at = 0;
+const when = (time, run) => events.push([time, run]);
+const then = (wait, run) => when((at += wait), run);
+
+function type(text, place) {
+  [...text].forEach((letter, i) => {
+    const uneven = ((i * 37 + text.length * 11) % 50) - 20; // the same every time round
+    then(TYPE + uneven + (letter === ' ' ? 40 : 0), () => place.append(letter));
+  });
+}
+
+function think(column, ms) {
+  const place = element('div', 'line grey');
+  then(LINE, () => column.output.append(place));
+  for (let t = 0; t < ms; t += 120) {
+    when(at + t, () => (place.textContent = `${'·✢✳✶✻✽✻✶✳✢'[(t / 120) % 10]} Listening… ${Math.floor(t / 1000)}s`));
+  }
+  then(ms, () => place.remove());
+}
+
+for (const { column: index, steps } of STOPS) {
+  const column = columns[index];
+  const start = at;
+  then(0, () => {
+    columns.forEach((each) => each.focus(each === column));
+    reveal(column);
+  });
+  at += start ? ARRIVE : LEAD_IN;
+  for (const step of steps) {
+    type(step.type ?? step.ask, step.ask ? column.asked : column.typed);
+    then(ENTER, () => (step.ask ? column.ask(step.ask) : column.send(step.type)));
+    const sent = at;
+    if (step.think) think(column, step.think);
+    for (const each of step.lines) {
+      if (each.frames) {
+        const place = line('');
+        then(LINE, () => column.output.append(place));
+        for (const frame of each.frames) then(each.every, () => place.replaceChildren(...line(frame).childNodes));
+      } else {
+        then(each.after ?? LINE, () => column.output.append(line(each.line ?? each)));
+      }
+    }
+    then(LINE, () => column.finish());
+    if (at - sent > NOTICEABLE) when(sent + NOTICEABLE, () => column.work());
+    if (step.leave) at = sent;
+    at += READ;
+  }
+  stops.push({ start, end: at });
+}
+const length = (stops.at(-1).end += LEAD_OUT);
+when(length - FADE, () => strip.classList.add('over'));
+
+// The sonar was there before you came, and goes on all the while.
+const screen = line('');
+when(0, () => {
+  columns[SONAR].send('sonar --watch');
+  columns[SONAR].output.append(screen);
+  columns[SONAR].work();
+});
+const sweeps = Math.floor(length / SWEEP);
+for (let i = 0; i < sweeps; i++) when(i * SWEEP, () => screen.replaceChildren(...line(sonar(i, sweeps)).childNodes));
+events.sort(([a], [b]) => a - b);
+
+let next = 0;
+let elapsed = 0;
+
+// Catch up with everything due by now.
+function run() {
+  while (next < events.length && events[next][0] <= elapsed) events[next++][1]();
+}
+
+function restart() {
+  next = 0;
+  strip.classList.remove('over');
+  columns.forEach((column) => column.reset());
+}
+
+const dots = stops.map((stop, i) => {
   const fill = element('i');
   const button = element('button', '', element('span', '', fill));
   button.type = 'button';
-  button.ariaLabel = `Slide ${i + 1} of ${slides.length}`;
-  button.addEventListener('click', () => show(i));
-  return { button, fill };
+  button.ariaLabel = `Part ${i + 1} of ${stops.length}`;
+  button.addEventListener('click', () => {
+    restart();
+    // Without motion, each part shows how it ends.
+    elapsed = still ? stop.end - FADE - 1 : stop.start;
+    run();
+    progress();
+  });
+  return { button, fill, ...stop };
 });
 document.getElementById('dots').append(...dots.map((dot) => dot.button));
 
-let current = -1;
-let elapsed = 0;
-
-function show(index) {
-  const slide = slides[index];
-  if (index !== current) {
-    slides[current]?.node.classList.replace('on', 'gone');
-    slide.node.classList.remove('gone'); // back to waiting on the right, at once
-    slide.node.getBoundingClientRect();
-    slide.node.classList.add('on');
-  }
-  current = index;
-  elapsed = 0;
-  slide.reset();
-  dots.forEach(({ button, fill }, i) => {
-    button.toggleAttribute('aria-current', i === index);
-    fill.style.transform = '';
-  });
-  if (still) {
-    slide.run(Infinity);
-    dots[index].fill.style.transform = 'none';
+function progress() {
+  for (const { button, fill, start, end } of dots) {
+    const on = elapsed >= start && elapsed < end;
+    button.toggleAttribute('aria-current', on);
+    fill.style.transform = on ? `translateX(${still ? 0 : ((elapsed - start) / (end - start)) * 100 - 100}%)` : '';
   }
 }
 
-// Frames stop while the page is hidden, and the slide waits with them.
+// Frames stop while the page is hidden, and everything waits with them.
 let last;
 function frame(now) {
   elapsed += Math.min(now - (last ?? now), 100);
   last = now;
-  const slide = slides[current];
-  slide.run(elapsed);
-  dots[current].fill.style.transform = `translateX(${Math.min(elapsed / slide.length, 1) * 100 - 100}%)`;
-  if (elapsed >= slide.length) show((current + 1) % slides.length);
+  if (elapsed >= length) {
+    elapsed = 0;
+    restart();
+  }
+  run();
+  progress();
   requestAnimationFrame(frame);
 }
 
-show(0);
-if (!still) requestAnimationFrame(frame);
+new ResizeObserver(() => {
+  strip.classList.add('resizing');
+  reveal(shown);
+  strip.getBoundingClientRect();
+  strip.classList.remove('resizing');
+}).observe(strip);
+if (still) dots[0].button.click();
+else requestAnimationFrame(frame);
 
-let clock = time();
+let said = time();
 setInterval(() => {
-  if (clock === time()) return;
-  clock = time();
-  for (const slide of slides) change(slide.clock, clock, true);
+  if (said === time()) return;
+  said = time();
+  change(clock, said, true);
 }, 1000);

@@ -19,9 +19,6 @@ pub mod link {
     pub const END: &str = "slate:end";
 }
 
-/// Starts a window title that the zsh hook sets to say which command was submitted.
-pub const COMMAND_TITLE: &str = "slate:command ";
-
 /// Environment variables that make zsh load the hook. Other shells run without it.
 pub fn environment() -> Vec<(String, String)> {
     let is_zsh = env::var("SHELL").is_ok_and(|shell| shell.ends_with("/zsh"));

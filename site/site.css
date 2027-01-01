@@ -1,7 +1,7 @@
 /* The app's own colours and measurements, from src/theme.rs. */
 :root {
   --background: #121416; --text: #dfe2e6; --info: #8b939b; --border: #434a52; --card: #1b1e22;
-  --tab: #343a41; --divider: #2e3237; --cursor: #c5cad0;
+  --tab: #343a41; --divider: #2e3237; --idle: #3a4047; --selection: #2b3036; --slide: cubic-bezier(0.2, 0.7, 0.2, 1); --cursor: #c5cad0;
   --red: #f87171; --green: #4ade80; --yellow: #facc15; --blue: #60a5fa; --cyan: #22d3ee;
 }
 @property --shine { syntax: "<angle>"; inherits: false; initial-value: 315deg; }
@@ -22,16 +22,12 @@ footer a { padding: 8px 12px; color: var(--info); text-decoration: none; transit
 footer a:hover, footer a:focus-visible { color: var(--text); }
 a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-offset: 2px; border-radius: 6px; }
 
-/* Slides sit on top of one another. One waits on the right, and leaves to the left. The old one is
-   nearly gone before the next arrives, so that they never show through each other. */
 #stage { display: grid; grid-template-columns: minmax(0, 1fr); }
 .window {
-  grid-area: 1 / 1; position: relative; display: grid; grid-template: 32px minmax(0, 1fr) / minmax(0, 1fr);
-  height: clamp(340px, 58vh, 540px); border-radius: 16px; background: var(--background);
-  opacity: 0; visibility: hidden; transform: translateX(90px);
+  position: relative; display: grid; grid-template: 32px 20px minmax(0, 1fr) / minmax(0, 1fr);
+  height: clamp(340px, 58vh, 540px); border-radius: 16px; overflow: hidden; background: var(--background);
+  box-shadow: 0 24px 70px rgb(0 0 0 / 0.45);
 }
-.window.on { opacity: 1; visibility: visible; transform: none; transition: opacity 0.6s ease 0.3s, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) 0.3s; }
-.window.gone { transform: translateX(-90px); transition: opacity 0.35s ease, transform 0.45s ease-in, visibility 0s 0.45s; }
 
 /* Light catching the edge of a piece of glass: a bright rim on two opposite sides that drifts
    slowly round, and a soft glow just inside it. */
@@ -45,7 +41,7 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
   animation: shine 24s linear infinite;
 }
 .window::after {
-  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.1), inset 0 0 22px rgb(255 255 255 / 0.035), 0 24px 70px rgb(0 0 0 / 0.45);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.1), inset 0 0 22px rgb(255 255 255 / 0.035);
 }
 @keyframes shine { to { --shine: 675deg; } }
 
@@ -54,17 +50,26 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
 .lights i:nth-child(2) { background: #febc2e; }
 .lights i:nth-child(3) { background: #28c840; }
-.tab { flex: 0 1 180px; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: 24px; padding: 0 3px 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--tab); }
-.tab.other { background: none; color: var(--info); }
-.name { min-width: 0; line-height: 22px; overflow: hidden; text-overflow: ellipsis; }
-.pill { flex: none; padding: 0 5px; border-radius: 2px; line-height: 16px; color: var(--background); }
-.pill:empty { display: none; }
 .clock { flex: none; margin-left: auto; padding-left: 10px; color: var(--green); }
 
-.panes { display: grid; min-height: 0; }
-.panes.columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 6px 6px; }
-.panes.columns .pane + .pane::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: linear-gradient(transparent, var(--divider) 64px); }
+/* The whole strip in miniature, with an outline around what is in the window. */
+.overview { position: relative; display: flex; align-items: center; margin: 0 12.5px; }
+.overview i { flex: 1 1 0; height: 4px; margin: 0 1.5px; border-radius: 4px; background: var(--idle); transition: height 0.2s; }
+.overview .focus { height: 8px; background: var(--info); }
+.overview .finished { background: var(--green); }
+.overview .working { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { background: color-mix(in srgb, var(--working) 25%, var(--idle)); } 50% { background: var(--working); } }
+.overview b { position: absolute; top: 2px; bottom: 2px; border: 1px solid #565e67; border-radius: 5px; }
+.strip, .overview b { transition: transform 0.7s var(--slide), left 0.7s var(--slide), width 0.7s var(--slide), opacity 0.4s; }
+.strip.resizing { transition: none; }
+.strip.over { opacity: 0; }
+
+/* Columns are a share of the window: with the sonar in the middle, two fit at a time. */
+.panes { min-height: 0; overflow: hidden; }
+.strip { display: flex; height: 100%; }
+.pane { position: relative; flex: 0 0 64%; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 6px 6px; }
+.pane:nth-child(2) { flex-basis: 36%; }
+.pane + .pane::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: linear-gradient(transparent, var(--divider) 64px); }
 .output { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: hidden; }
 .output > * { flex: none; }
 .sent { margin: 10px 0; padding: 5px 8px; border-radius: 10px; background: var(--card); overflow-wrap: anywhere; }
@@ -79,6 +84,11 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .cursor { display: inline-block; width: 1ch; height: 1.15em; vertical-align: -0.2em; border: 1px solid var(--cursor); }
 /* There is nowhere to type while something is running. */
 .running .input p:last-child { visibility: hidden; }
+/* An agent gets the whole column, and has a prompt of its own. */
+.ask { display: none; flex: none; margin: 10px 8px 8px; padding: 6px 0; border: solid var(--info); border-width: 1px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent .ask { display: block; }
+.agent .input { display: none; }
+.asked { margin: 10px 8px; background: var(--selection); overflow-wrap: anywhere; }
 .focus .cursor { background: var(--cursor); }
 .red { color: var(--red); } .green { color: var(--green); } .yellow { color: var(--yellow); }
 .blue { color: var(--blue); } .cyan { color: var(--cyan); } .grey { color: var(--info); } .bold { font-weight: 700; }
@@ -96,11 +106,12 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
   footer a { font-size: 13px; }
   h1 { font-size: 13px; }
   .bar, .sent small { font-size: 9px; }
-  .tab { flex-basis: 150px; min-width: 88px; }
   .clock { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .tab.other { display: none; }
+  .pane { flex-basis: 100%; }
+  .pane:nth-child(2) { flex-basis: 50%; }
 }
 @media (prefers-reduced-motion: reduce) {
   h1 rect, .window::before { animation: none; }
-  .window.on, .window.gone { transform: none; transition: none; }
+  .overview .working { animation: none; background: var(--working); }
+  .strip, .overview b { transition: none; }
 }

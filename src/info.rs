@@ -37,14 +37,6 @@ impl Info {
             agent: agents::identify(pid),
         })
     }
-
-    /// The folder's own name, without the path to it.
-    pub fn folder_name(&self) -> &str {
-        match self.folder.rsplit('/').next() {
-            Some(name) if !name.is_empty() => name,
-            _ => &self.folder,
-        }
-    }
 }
 
 fn process_folder(pid: libc::pid_t) -> Option<PathBuf> {
@@ -138,23 +130,6 @@ pub fn fit(text: &str, columns: usize) -> String {
     }
 }
 
-/// Shorten `text` to at most `columns`, dropping the end.
-pub fn fit_start(text: &str, columns: usize) -> String {
-    if text.width() <= columns {
-        return text.into();
-    }
-    if columns == 0 {
-        return String::new();
-    }
-    let head = text
-        .char_indices()
-        .map(|(i, _)| &text[..i])
-        .take_while(|head| head.width() < columns)
-        .last()
-        .unwrap_or_default();
-    format!("{head}…")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,29 +193,6 @@ mod tests {
         assert_eq!(fit("~/a/b", 5), "~/a/b");
         assert_eq!(fit("~/long/name", 6), "…/name");
         assert_eq!(fit("abc", 0), "");
-    }
-
-    #[test]
-    fn long_names_keep_their_start() {
-        assert_eq!(fit_start("slate", 5), "slate");
-        assert_eq!(fit_start("slate-legacy", 6), "slate…");
-        assert_eq!(fit_start("日本語", 4), "日…");
-        assert_eq!(fit_start("abc", 0), "");
-    }
-
-    #[test]
-    fn folder_names() {
-        let name = |folder: &str| {
-            let folder = folder.into();
-            let info = Info {
-                folder,
-                ..Info::default()
-            };
-            info.folder_name().to_string()
-        };
-        assert_eq!(name("~/Repository/slate"), "slate");
-        assert_eq!(name("~"), "~");
-        assert_eq!(name("/"), "/");
     }
 
     #[test]

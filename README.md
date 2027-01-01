@@ -33,20 +33,26 @@ No like that one? Rock not care. Rock hold any:
     → copilot
     → aider
 
-Many agent? Break rock in half. Now two rock.
+Many agent? Put rock next to rock. Row of rock get long. Longer than cave? Is fine. Walk along row.
 
 | Hit | What happen |
 | --- | --- |
-| `⌘D` | break rock, side by side |
-| `⇧⌘D` | break rock, top and bottom |
-| `⌥⌘` and arrow | look at other piece |
-| `⌘T` | new rock |
+| `⌘D` | new rock, next to this rock |
+| `⌥⌘←` and `⌥⌘→` | go to next rock over |
+| `⇧⌘[` and `⇧⌘]` | same, but at end go round |
 | `⌘1` to `⌘8` | go to that rock. `⌘9` go to last rock |
-| `⇧⌘[` and `⇧⌘]` | go to next rock over |
-| `⌘W` | throw piece away |
+| `⌘W` | throw rock away |
+| two finger, sideways | walk along row |
+| line between rock | grab, pull. One rock fat, other rock thin |
 | `⇧↩` | more scratch, no send yet |
 
-Agent in rock? Rock say so, on top. Know seventeen. Me can count to many.
+Line on top is all rock, but small. Poke line, go to rock.
+
+- Line glow: agent work. You sit.
+- Line green: agent done. Or agent have question. You go look.
+- Line gray: nothing happen. Peaceful.
+
+Rock know seventeen agent. Me can count to many.
 
 Sun move. Rock say where sun is. Rock use word, not number. Number hard.
 

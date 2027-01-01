@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+use winit::dpi::LogicalSize;
 
 pub const FONT: &str = "Menlo";
 /// Tried in order for symbols that would otherwise come out as emoji, such as `⏺`.
 pub const SYMBOL_FONTS: [&str; 2] = ["STIX Two Math", "Apple Symbols"];
 /// Nominal size in points. Nudged slightly so that a cell is a whole number of pixels wide.
 pub const FONT_SIZE: f32 = 13.0;
-/// Nominal size of tab names, and the time and folder on command cards, in points.
+/// Nominal size of the clock, and the time and folder on command cards, in points.
 pub const SMALL_FONT_SIZE: f32 = 10.5;
 /// Space between a pane's edge and its text, in points.
 pub const PADDING: f32 = 14.0;
@@ -21,8 +22,6 @@ pub const COMMAND_PADDING: f32 = 5.0;
 pub const BOX_PADDING: f32 = 8.0;
 /// Space between the info row and the input row, in points.
 pub const BOX_ROW_GAP: f32 = 4.0;
-/// Thickness of the border of tabs, in points.
-pub const BORDER_WIDTH: f32 = 1.0;
 /// Corner radius macOS gives the window, in points.
 const WINDOW_RADIUS: f32 = 16.0;
 /// Corner radius of command cards, in points. Shares a centre with the window's
@@ -31,23 +30,31 @@ pub const BOX_RADIUS: f32 = WINDOW_RADIUS - (PADDING - BOX_PADDING);
 /// Empty strip along the top of the window that holds the traffic lights and drags it, in points.
 /// Matches the system title bar height.
 pub const TOP_BAR: f32 = 32.0;
-/// Where tabs start, clear of the traffic lights, in points.
-pub const TABS_LEFT: f32 = 80.0;
-/// Width of a tab when there is room, in points.
-pub const TAB_WIDTH: f32 = 180.0;
-/// Width tabs keep before the clock gives way, in points.
-pub const TAB_WIDTH_BY_CLOCK: f32 = 100.0;
-/// Space between tabs, and above and below them, in points.
-pub const TAB_GAP: f32 = 4.0;
-/// Space between a tab's edge and its text, in points.
-pub const TAB_PADDING: f32 = 8.0;
-pub const TAB_RADIUS: f32 = 6.0;
-/// Space between the edge of a tab and the pill at its end, in points.
-pub const PILL_GAP: f32 = 4.0;
-/// Space between the left and right edges of a pill and its text, in points.
-pub const PILL_PADDING: f32 = 5.0;
-/// Shares a centre with the tab's corners.
-pub const PILL_RADIUS: f32 = TAB_RADIUS - PILL_GAP;
+/// Left end of the top bar, where the traffic lights are, in points.
+pub const LIGHTS_WIDTH: f32 = 80.0;
+/// The row below the top bar that shows the whole strip, in points.
+pub const OVERVIEW_ROW: f32 = 20.0;
+/// Height of a pane in the overview, and of the focused one, in points.
+pub const OVERVIEW_PANE: f32 = 4.0;
+pub const OVERVIEW_FOCUSED: f32 = 8.0;
+/// Space between panes in the overview, in points.
+pub const OVERVIEW_GAP: f32 = 3.0;
+/// The outline around the panes that are in view, in points.
+pub const OVERVIEW_FRAME: f32 = 16.0;
+pub const OVERVIEW_FRAME_RADIUS: f32 = 5.0;
+/// How long a working pane takes to glow and fade again, and how often that is redrawn.
+pub const PULSE: Duration = Duration::from_millis(1600);
+pub const PULSE_STEP: Duration = Duration::from_millis(66);
+/// The smallest the window can be made, in points. One pane is then about 54 columns by 11 lines.
+pub const MIN_WINDOW: LogicalSize<f64> = LogicalSize::new(480.0, 300.0);
+/// Columns a new pane has at least, even when that is more than half the window.
+pub const NEW_PANE_COLUMNS: usize = 80;
+/// The narrowest a pane can be dragged, in points.
+pub const MIN_PANE_WIDTH: f32 = 160.0;
+/// How close to the line between panes the mouse has to be to drag it, in points.
+pub const DIVIDER_REACH: f32 = 4.0;
+/// How long the panes take to slide to the one you go to.
+pub const SLIDE: Duration = Duration::from_millis(220);
 /// Thickness of the line between panes, in points.
 pub const DIVIDER: f32 = 1.0;
 /// How far a line between panes takes to fade in below the top bar, in points.
@@ -61,13 +68,9 @@ pub const FOREGROUND: Rgb = rgb(0xdfe2e6);
 pub const CURSOR: Rgb = rgb(0xc5cad0);
 /// Behind submitted commands.
 pub const CARD: Rgb = rgb(0x1b1e22);
-/// Behind the current tab.
-pub const TAB: Rgb = rgb(0x343a41);
-/// The border of tabs.
-pub const BORDER: Rgb = rgb(0x434a52);
 /// The clock in the top bar. The same green as the time on submitted commands.
 pub const CLOCK: Rgb = ANSI[2];
-/// The folder above the input, and the names of tabs in the background.
+/// The folder above the input.
 pub const INFO: Rgb = rgb(0x8b939b);
 /// The git branch above the input.
 pub const BRANCH: Rgb = rgb(0xf87171);
@@ -75,41 +78,47 @@ pub const BRANCH: Rgb = rgb(0xf87171);
 pub const INACTIVE_FADE: f32 = 0.45;
 pub const SELECTION: Rgb = rgb(0x3a4047);
 pub const DIVIDER_COLOR: Rgb = rgb(0x2e3237);
+/// Panes in the overview with nothing going on.
+pub const IDLE: Rgb = rgb(0x3a4047);
+pub const IDLE_FOCUSED: Rgb = INFO;
+/// Panes whose work has finished since they were last looked at.
+pub const FINISHED: Rgb = ANSI[2];
+/// Panes that are working, when it isn't an agent with a colour of its own.
+pub const WORKING: Rgb = ANSI[4];
+pub const OVERVIEW_OUTLINE: Rgb = rgb(0x565e67);
 
-/// An AI agent that tabs show a pill for while it runs.
+/// An AI agent, which gets a pane to itself while it runs.
 #[derive(Debug, PartialEq)]
 pub struct Agent {
     /// Name of its program or script.
     pub command: &'static str,
-    pub label: &'static str,
-    /// Behind the label, which is dark.
+    /// Of its pane in the overview while it works.
     pub color: Rgb,
 }
 
 pub const AGENTS: [Agent; 17] = [
-    agent("claude", "Claude", 0xd97757),
-    agent("codex", "Codex", 0xdfe2e6),
-    agent("copilot", "Copilot", 0xc084fc),
-    agent("opencode", "OpenCode", 0xfab283),
-    agent("gemini", "Gemini", 0x7baaf7),
-    agent("cursor-agent", "Cursor", 0xb8bec5),
-    agent("aider", "Aider", 0x4ade80),
-    agent("amp", "Amp", 0xf87171),
-    agent("goose", "Goose", 0x5eead4),
-    agent("crush", "Crush", 0xf472b6),
-    agent("qwen", "Qwen", 0xa78bfa),
-    agent("droid", "Droid", 0xfb923c),
-    agent("kiro-cli", "Kiro", 0xb794f6),
-    agent("auggie", "Auggie", 0x86efac),
-    agent("grok", "Grok", 0xc8cdd2),
-    agent("vibe", "Vibe", 0xfbbf24),
-    agent("kimi", "Kimi", 0x67e8f9),
+    agent("claude", 0xd97757),
+    agent("codex", 0xdfe2e6),
+    agent("copilot", 0xc084fc),
+    agent("opencode", 0xfab283),
+    agent("gemini", 0x7baaf7),
+    agent("cursor-agent", 0xb8bec5),
+    agent("aider", 0x4ade80),
+    agent("amp", 0xf87171),
+    agent("goose", 0x5eead4),
+    agent("crush", 0xf472b6),
+    agent("qwen", 0xa78bfa),
+    agent("droid", 0xfb923c),
+    agent("kiro-cli", 0xb794f6),
+    agent("auggie", 0x86efac),
+    agent("grok", 0xc8cdd2),
+    agent("vibe", 0xfbbf24),
+    agent("kimi", 0x67e8f9),
 ];
 
-const fn agent(command: &'static str, label: &'static str, color: u32) -> Agent {
+const fn agent(command: &'static str, color: u32) -> Agent {
     Agent {
         command,
-        label,
         color: rgb(color),
     }
 }
@@ -185,6 +194,16 @@ pub fn palette(index: usize, overrides: &Colors) -> Rgb {
         DIM_FG => dim(FOREGROUND),
         FG => FOREGROUND,
         _ => FOREGROUND,
+    }
+}
+
+/// A colour part of the way from `a` to `b`.
+pub fn blend(a: Rgb, b: Rgb, part: f32) -> Rgb {
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
+    Rgb {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
     }
 }
 

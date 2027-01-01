@@ -311,15 +311,14 @@ impl Renderer {
         });
     }
 
-    /// The card behind a submitted command or the current tab.
+    /// The card behind a submitted command, or a pane in the overview.
     pub fn card(&mut self, rect: Rect, radius: f32, color: Rgb) {
         // A border thick enough to leave no hole.
         self.rounded(rect, radius, rect.w.max(rect.h), color);
     }
 
-    /// The border of a tab.
-    pub fn outline(&mut self, rect: Rect, radius: f32, width: f32) {
-        self.rounded(rect, radius, width, theme::BORDER);
+    pub fn outline(&mut self, rect: Rect, radius: f32, width: f32, color: Rgb) {
+        self.rounded(rect, radius, width, color);
     }
 
     fn rounded(&mut self, rect: Rect, radius: f32, border: f32, color: Rgb) {

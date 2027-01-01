@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,6 +18,8 @@ use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::tty::{self, Options};
 use winit::event_loop::EventLoopProxy;
 
+use crate::activity::{Activity, Program};
+use crate::agents;
 use crate::info::Info;
 use crate::layout::PaneId;
 use crate::shell;
@@ -91,13 +93,11 @@ pub struct Pane {
     /// What they were before, and when they changed.
     pub old_info: Info,
     pub info_swap: Swap,
-    /// The last command submitted.
-    command: Option<String>,
-    /// What the pane was called before its last command, and when that changed.
-    pub old_name: Option<String>,
-    pub name_swap: Swap,
     /// When the input field went away, until that is shown.
     pub submitted: Option<Instant>,
+    pub activity: Activity,
+    /// Whether it is laid out without the info row.
+    pub bare: bool,
 }
 
 impl Pane {
@@ -147,16 +147,16 @@ impl Pane {
             info: Info::default(),
             old_info: Info::default(),
             info_swap: Swap::start(),
-            command: None,
-            old_name: None,
-            name_swap: Swap::start(),
             submitted: None,
+            activity: Activity::default(),
+            bare: false,
         })
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let bytes = bytes.into();
         if !bytes.is_empty() {
+            self.activity.input(Instant::now());
             // Only fails if the shell has exited, and then the pane is about to close.
             let _ = self.sender.send(Msg::Input(bytes));
         }
@@ -172,7 +172,7 @@ impl Pane {
         self.write(bytes);
     }
 
-    /// Catch up on output that arrived while the pane was in a background tab.
+    /// Catch up on output that arrived while the pane was out of view.
     pub fn update_view(&mut self) {
         self.view = View::new(&self.term.lock(), &self.view);
         self.submitted = None;
@@ -181,6 +181,8 @@ impl Pane {
     pub fn resize(&mut self, size: GridSize) {
         if size != self.size {
             self.size = size;
+            // Programs redraw to fit, which isn't work.
+            self.activity.input(Instant::now());
             self.view.resize(&mut self.term.lock(), size);
             let _ = self.sender.send(Msg::Resize(size.into()));
         }
@@ -206,21 +208,45 @@ impl Pane {
         changed
     }
 
-    /// What its tab is called: the last command, or the folder until there is one.
-    pub fn name(&self) -> &str {
-        let command = self.command.as_deref();
-        command.unwrap_or_else(|| self.info.folder_name())
+    /// Work out again whether the program is working. Returns whether that changed.
+    pub fn update_activity(&mut self, watched: bool) -> bool {
+        let at_prompt = View::new(&self.term.lock(), &self.view)
+            .field_row()
+            .is_some();
+        let program = if at_prompt {
+            Program::Prompt
+        } else if let Some(working) = self.agent_working() {
+            Program::Reports { working }
+        } else if self.reads_lines() {
+            Program::Command
+        } else {
+            Program::Interactive
+        };
+        self.activity.update(Instant::now(), program, watched)
     }
 
-    /// Take note of a submitted command, if that is what this window title says.
-    pub fn title_changed(&mut self, title: &str) -> bool {
-        let Some(command) = title.strip_prefix(shell::COMMAND_TITLE) else {
-            return false;
+    pub fn has_agent(&self) -> bool {
+        self.info.agent.is_some()
+    }
+
+    /// What the agent itself says, if it does.
+    fn agent_working(&self) -> Option<bool> {
+        // SAFETY: the descriptor is open.
+        let pid = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
+        agents::working(self.info.agent?, pid)
+    }
+
+    /// Whether the terminal handles typing for the program: letters show up, and arrive with enter.
+    fn reads_lines(&self) -> bool {
+        let mut settings = std::mem::MaybeUninit::uninit();
+        // SAFETY: the descriptor is open, and the settings are only read once filled in.
+        let flags = unsafe {
+            if libc::tcgetattr(self.pty.as_raw_fd(), settings.as_mut_ptr()) != 0 {
+                return false;
+            }
+            settings.assume_init().c_lflag
         };
-        self.old_name = Some(self.name().into());
-        self.name_swap = Swap::start();
-        self.command = Some(command.trim().into());
-        true
+        flags & libc::ICANON != 0 && flags & libc::ECHO != 0
     }
 
     pub fn mode(&self) -> TermMode {
