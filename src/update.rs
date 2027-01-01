@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{env, fs, io, thread};
 
@@ -19,6 +20,21 @@ const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 
 type Version = (u32, u32, u32);
+
+/// One check at a time.
+static CHECKING: Mutex<()> = Mutex::new(());
+
+/// What came of a check that was asked for.
+#[derive(Debug)]
+pub enum Outcome {
+    /// There is nothing newer than this.
+    Latest,
+    /// This version is in place for the next time slate opens.
+    Ready(String),
+    /// This isn't a build from a release, so it doesn't update.
+    NotReleased,
+    Failed(String),
+}
 
 /// Look for updates in the background. Builds that aren't from a release are left alone.
 pub fn start() {
@@ -36,6 +52,26 @@ pub fn start() {
     });
 }
 
+/// Look for an update now, and wait for it.
+pub fn check() -> Outcome {
+    let app = env::current_exe().ok().and_then(|exe| bundle(&exe));
+    match app.filter(|app| signed_by_owner(app).is_ok()) {
+        Some(app) => check_app(&app, env!("CARGO_PKG_VERSION")),
+        None => Outcome::NotReleased,
+    }
+}
+
+/// `running` is the version that is open, which may be older than the one on disk.
+fn check_app(app: &Path, running: &str) -> Outcome {
+    match update(app).and_then(|()| installed(app)) {
+        Ok(new) if Some(new) > version(running) => {
+            Outcome::Ready(format!("{}.{}.{}", new.0, new.1, new.2))
+        }
+        Ok(_) => Outcome::Latest,
+        Err(error) => Outcome::Failed(error.to_string()),
+    }
+}
+
 /// The app that a program is the main executable of.
 fn bundle(exe: &Path) -> Option<PathBuf> {
     let app = exe.ancestors().nth(3)?;
@@ -43,6 +79,7 @@ fn bundle(exe: &Path) -> Option<PathBuf> {
 }
 
 fn update(app: &Path) -> Result<(), Box<dyn Error>> {
+    let _checking = CHECKING.lock().unwrap_or_else(PoisonError::into_inner);
     // The page for the latest release redirects to the one for its tag.
     let latest = format!("{RELEASES}/latest");
     let page = curl(&["-o", "/dev/null", "-w", "%{url_effective}", &latest])?;

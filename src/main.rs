@@ -5,6 +5,7 @@ mod clock;
 mod info;
 mod input;
 mod layout;
+mod menu;
 mod pane;
 mod rain;
 mod render;
@@ -96,7 +97,10 @@ impl ApplicationHandler<PaneEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             match State::new(event_loop, self.proxy.clone()) {
-                Ok(state) => self.state = Some(state),
+                Ok(state) => {
+                    self.state = Some(state);
+                    menu::add_update_check();
+                }
                 Err(error) => {
                     self.error = Some(error);
                     event_loop.exit();
