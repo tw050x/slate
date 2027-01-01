@@ -6,8 +6,10 @@ mod layout;
 mod pane;
 mod render;
 mod shell;
+mod swap;
 mod text;
 mod theme;
+mod update;
 mod view;
 
 use std::collections::HashMap;
@@ -21,6 +23,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::Rgb;
 use arboard::Clipboard;
 use unicode_width::UnicodeWidthStr;
 use winit::application::ApplicationHandler;
@@ -31,9 +34,11 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{CursorIcon, Window, WindowId};
 
+use info::Info;
 use layout::{Arrangement, Direction, Node, PaneId, Rect, Split};
 use pane::{GridSize, Pane, PaneEvent};
 use render::{PaneView, Renderer};
+use swap::Swap;
 use view::{INDENT, View};
 
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -42,12 +47,15 @@ const INFO_DELAY: Duration = Duration::from_millis(100);
 /// How long the input field lingers after enter. Most commands finish sooner, and then the
 /// field never visibly goes away.
 const FIELD_LINGER: Duration = Duration::from_millis(60);
+/// Columns between the folder, the branch and the clock.
+const INFO_GAP: usize = 2;
 /// Splits that would leave a pane smaller than this are refused.
 const MIN_COLUMNS: usize = 10;
 const MIN_LINES: usize = 3;
 
 fn main() -> Result<(), Box<dyn Error>> {
     repeat_held_keys();
+    update::start();
     let event_loop = EventLoop::<PaneEvent>::with_user_event().build()?;
     let mut app = App {
         proxy: event_loop.create_proxy(),
@@ -123,7 +131,8 @@ impl ApplicationHandler<PaneEvent> for App {
         }
         let (clock, until_next) = info::clock();
         if clock != state.clock {
-            state.clock = clock;
+            state.old_clock = std::mem::replace(&mut state.clock, clock);
+            state.clock_swap = Swap::start();
             state.window.request_redraw();
         }
         let next = Instant::now() + until_next;
@@ -194,6 +203,9 @@ struct State {
     /// When to draw a frame that was put off.
     redraw_due: Option<Instant>,
     clock: String,
+    /// What the clock said before, and when it changed.
+    old_clock: String,
+    clock_swap: Swap,
 }
 
 impl State {
@@ -215,6 +227,7 @@ impl State {
         window.set_cursor(CursorIcon::Text);
 
         let first = 1;
+        let clock = info::clock().0;
         let mut state = State {
             renderer: Renderer::new(window.clone())?,
             window,
@@ -230,7 +243,9 @@ impl State {
             cursor: CursorIcon::Text,
             info_due: None,
             redraw_due: None,
-            clock: info::clock().0,
+            old_clock: clock.clone(),
+            clock,
+            clock_swap: Swap::start(),
         };
         state.rearrange();
         state.spawn(first)?;
@@ -535,7 +550,13 @@ impl State {
                 }
             }
             let columns = (room / cw) as usize;
-            let name = info::fit_start(pane.info.folder_name(), columns);
+            let name = |info: &Info| -> Vec<char> {
+                let name = info::fit_start(info.folder_name(), columns);
+                name.chars().collect()
+            };
+            let (old, new) = (name(&pane.old_info), name(&pane.info));
+            let name = pane.info_swap.left_aligned(&old, &new, ' ');
+            let name: String = name.into_iter().collect();
             self.renderer
                 .small_label(&name, [rect.x + padding, y], color);
         }
@@ -665,6 +686,9 @@ impl State {
         for divider in &self.arrangement.dividers {
             self.renderer.divider(*divider);
         }
+        if let Some(next) = self.next_swap() {
+            self.redraw_due = Some(self.redraw_due.map_or(next, |due| due.min(next)));
+        }
         self.draw_tabs();
         self.window.pre_present_notify();
         if !self.renderer.present() {
@@ -710,10 +734,25 @@ impl State {
         wait
     }
 
+    /// When to draw the next letter of any text that is changing.
+    fn next_swap(&self) -> Option<Instant> {
+        let clock = self.clock.width().max(self.old_clock.width());
+        let panes = self.panes.values().filter_map(|pane| {
+            let length = |info: &Info| {
+                let branch = info.branch.as_deref().unwrap_or_default();
+                info.folder.chars().count() + INFO_GAP + branch.chars().count()
+            };
+            let length = length(&pane.info).max(length(&pane.old_info));
+            pane.info_swap.next(length)
+        });
+        panes.chain(self.clock_swap.next(clock)).min()
+    }
+
     /// The box at the bottom of a pane: folder and branch on the left, time on the right, and
     /// room for the input field below them.
     fn draw_input_box(&mut self, id: PaneId, rect: Rect) {
-        const GAP: usize = 2;
+        /// Enough for the longest plain time and some of the folder.
+        const MIN_COLUMNS_FOR_CLOCK: usize = 42;
         let Some(pane) = self.panes.get(&id) else {
             return;
         };
@@ -730,33 +769,45 @@ impl State {
             h: rect.y + rect.h - outside - top,
         };
 
-        // The clock goes first when space is short.
-        let clock = if pane.size.columns >= 24 {
-            self.clock.as_str()
-        } else {
-            ""
+        // The clock gets shorter when space is short, and then goes.
+        let branch = pane.info.branch.as_deref().unwrap_or_default();
+        let gap = if branch.is_empty() { 0 } else { INFO_GAP };
+        let wanted = pane.info.folder.width() + gap + branch.width();
+        let fitted = |clock: &str| {
+            if pane.size.columns < MIN_COLUMNS_FOR_CLOCK {
+                String::new()
+            } else if wanted + INFO_GAP + clock.width() > pane.size.columns {
+                info::plain_clock(clock).to_string()
+            } else {
+                clock.to_string()
+            }
         };
+        let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
+        let clock = self.clock_swap.right_aligned(&old, &new);
         let clock_x = rect.x + rect.w - padding - clock.width() as f32 * cw;
         let taken = if clock.is_empty() {
             0
         } else {
-            clock.width() + GAP
+            clock.width() + INFO_GAP
         };
         let columns = pane.size.columns - taken;
 
-        let branch = pane.info.branch.as_deref().unwrap_or_default();
-        let branch = info::fit(branch, columns);
-        let gap = if branch.is_empty() { 0 } else { GAP };
-        let left = columns.saturating_sub(branch.width() + gap);
-        let folder = info::fit(&pane.info.folder, left);
-        let branch_x = x + (folder.width() + gap) as f32 * cw;
+        let (old, new) = (
+            info_letters(&pane.old_info, columns),
+            info_letters(&pane.info, columns),
+        );
+        let letters = pane.info_swap.left_aligned(&old, &new, (' ', theme::INFO));
 
         let radius = self.points(theme::BOX_RADIUS);
         let width = self.points(theme::BORDER_WIDTH).max(1.0);
         self.renderer.outline(border, radius, width);
-        self.renderer.label(&folder, [x, y], theme::INFO);
-        self.renderer.label(&branch, [branch_x, y], theme::BRANCH);
-        self.renderer.label(clock, [clock_x, y], theme::CLOCK);
+        let mut x = x;
+        for run in letters.chunk_by(|a, b| a.1 == b.1) {
+            let text: String = run.iter().map(|(letter, _)| letter).collect();
+            self.renderer.label(&text, [x, y], run[0].1);
+            x += text.width() as f32 * cw;
+        }
+        self.renderer.label(&clock, [clock_x, y], theme::CLOCK);
     }
 
     // --- Keyboard ---
@@ -1057,6 +1108,17 @@ impl State {
             self.window.request_redraw();
         }
     }
+}
+
+/// The folder and then the branch, each in its colour, in at most `columns`.
+fn info_letters(info: &Info, columns: usize) -> Vec<(char, Rgb)> {
+    let branch = info::fit(info.branch.as_deref().unwrap_or_default(), columns);
+    let gap = if branch.is_empty() { 0 } else { INFO_GAP };
+    let folder = info::fit(&info.folder, columns.saturating_sub(branch.width() + gap));
+    let folder = folder.chars().map(|letter| (letter, theme::INFO));
+    let gap = std::iter::repeat_n((' ', theme::INFO), gap);
+    let branch = branch.chars().map(|letter| (letter, theme::BRANCH));
+    folder.chain(gap).chain(branch).collect()
 }
 
 fn button_code(button: MouseButton) -> u8 {

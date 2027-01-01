@@ -70,8 +70,7 @@ fn process_folder(pid: libc::pid_t) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
 }
 
-/// The time, formatted like the one zsh puts on submitted commands, and how long until it
-/// changes.
+/// The time in words, and how long until the next minute.
 pub fn clock() -> (String, Duration) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -83,9 +82,51 @@ pub fn clock() -> (String, Duration) {
         libc::localtime_r(&seconds, time.as_mut_ptr());
         time.assume_init()
     };
-    let text = format!("{}:{:02}:{:02}", time.tm_hour, time.tm_min, time.tm_sec);
-    let left = Duration::from_secs(1) - Duration::from_nanos(now.subsec_nanos().into());
+    let text = in_words(time.tm_hour as usize, time.tm_min as usize);
+    let left = Duration::from_secs(60)
+        .saturating_sub(Duration::from_secs(time.tm_sec as u64))
+        .saturating_sub(Duration::from_nanos(now.subsec_nanos().into()));
     (text, left)
+}
+
+const JUST_PAST: &str = "just past ";
+const NEARLY: &str = "nearly ";
+
+/// The time in words without saying which side of it we are on, for when space is short.
+pub fn plain_clock(clock: &str) -> &str {
+    let plain = clock.strip_prefix(JUST_PAST);
+    plain.or(clock.strip_prefix(NEARLY)).unwrap_or(clock)
+}
+
+/// The time as you would say it: the nearest five minutes, and which side of that it is.
+fn in_words(hour: usize, minute: usize) -> String {
+    const HOURS: [&str; 12] = [
+        "twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven",
+    ];
+    const MINUTES: [&str; 7] = [
+        "",
+        "five",
+        "ten",
+        "quarter",
+        "twenty",
+        "twenty-five",
+        "half",
+    ];
+    let this = HOURS[hour % 12];
+    let next = HOURS[(hour + 1) % 12];
+    let side = match minute % 5 {
+        0 => "",
+        1 | 2 => JUST_PAST,
+        _ => NEARLY,
+    };
+    let nearest = match (minute + 2) / 5 {
+        0 => format!("{this} o’clock"),
+        fives @ 1..=6 => format!("{} past {this}", MINUTES[fives]),
+        fives @ 7..=11 => format!("{} to {next}", MINUTES[12 - fives]),
+        _ => format!("{next} o’clock"),
+    };
+    format!("{side}{nearest}")
 }
 
 fn abbreviate(folder: &Path, home: Option<&Path>) -> String {
@@ -246,5 +287,26 @@ mod tests {
         let pid = std::process::id() as libc::pid_t;
         assert_eq!(process_folder(pid), std::env::current_dir().ok());
         assert_eq!(process_folder(-1), None);
+    }
+
+    #[test]
+    fn time_in_words() {
+        assert_eq!(in_words(0, 0), "twelve o’clock");
+        assert_eq!(in_words(9, 2), "just past nine o’clock");
+        assert_eq!(in_words(9, 3), "nearly five past nine");
+        assert_eq!(in_words(13, 15), "quarter past one");
+        assert_eq!(in_words(13, 32), "just past half past one");
+        assert_eq!(in_words(13, 33), "nearly twenty-five to two");
+        assert_eq!(in_words(13, 55), "five to two");
+        assert_eq!(in_words(13, 56), "just past five to two");
+        assert_eq!(in_words(13, 58), "nearly two o’clock");
+        assert_eq!(in_words(23, 59), "nearly twelve o’clock");
+    }
+
+    #[test]
+    fn plain_time_in_words() {
+        assert_eq!(plain_clock("just past five to two"), "five to two");
+        assert_eq!(plain_clock("nearly half past one"), "half past one");
+        assert_eq!(plain_clock("half past one"), "half past one");
     }
 }

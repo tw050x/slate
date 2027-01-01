@@ -1,5 +1,7 @@
 //! Every look-and-feel decision lives here. There is no config file by design.
 
+use std::time::Duration;
+
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
@@ -46,6 +48,8 @@ pub const PILL_PADDING: f32 = 5.0;
 pub const PILL_RADIUS: f32 = TAB_RADIUS - PILL_GAP;
 /// Thickness of the line between panes, in points.
 pub const DIVIDER: f32 = 1.0;
+/// How long each letter takes when the clock or a folder changes.
+pub const SWAP_STEP: Duration = Duration::from_millis(12);
 pub const SCROLLBACK: usize = 10_000;
 
 pub const BACKGROUND: Rgb = rgb(0x121416);
@@ -57,7 +61,7 @@ pub const CARD: Rgb = rgb(0x1b1e22);
 pub const TAB: Rgb = rgb(0x343a41);
 /// The border of the input box and tabs.
 pub const BORDER: Rgb = rgb(0x434a52);
-/// The clock in the input box. Matches the time on submitted commands.
+/// The clock in the input box. The same green as the time on submitted commands.
 pub const CLOCK: Rgb = ANSI[2];
 /// The folder in the input box, and the names of tabs in the background.
 pub const INFO: Rgb = rgb(0x8b939b);

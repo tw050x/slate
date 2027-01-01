@@ -21,6 +21,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::info::Info;
 use crate::layout::PaneId;
 use crate::shell;
+use crate::swap::Swap;
 use crate::theme;
 use crate::view::View;
 
@@ -87,6 +88,9 @@ pub struct Pane {
     pty: File,
     /// The folder and branch the pane is in, or the last ones known.
     pub info: Info,
+    /// What they were before, and when they changed.
+    pub old_info: Info,
+    pub info_swap: Swap,
     /// When the input field went away, until that is shown.
     pub submitted: Option<Instant>,
 }
@@ -136,6 +140,8 @@ impl Pane {
             sender,
             pty: pty_handle,
             info: Info::default(),
+            old_info: Info::default(),
+            info_swap: Swap::start(),
             submitted: None,
         })
     }
@@ -180,7 +186,15 @@ impl Pane {
             return false;
         };
         let changed = info != self.info;
-        self.info = info;
+        let moved = info.folder != self.info.folder || info.branch != self.info.branch;
+        let old = std::mem::replace(&mut self.info, info);
+        if old.folder.is_empty() {
+            // Only just opened, so there is nothing to change from.
+            self.old_info = self.info.clone();
+        } else if moved {
+            self.old_info = old;
+            self.info_swap = Swap::start();
+        }
         changed
     }
 
