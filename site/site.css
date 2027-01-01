@@ -1,0 +1,103 @@
+/* The app's own colours and measurements, from src/theme.rs. */
+:root {
+  --background: #121416; --text: #dfe2e6; --info: #8b939b; --border: #434a52; --card: #1b1e22;
+  --tab: #343a41; --divider: #2e3237; --cursor: #c5cad0;
+  --red: #f87171; --green: #4ade80; --yellow: #facc15; --blue: #60a5fa; --cyan: #22d3ee;
+}
+@property --shine { syntax: "<angle>"; inherits: false; initial-value: 315deg; }
+
+* { box-sizing: border-box; }
+body {
+  display: grid; grid-template-rows: 1fr auto; min-height: 100vh; min-height: 100svh;
+  margin: 0; overflow-x: hidden; background: var(--background); color: var(--text);
+  font: 13px/1.2 Menlo, ui-monospace, monospace; -webkit-font-smoothing: antialiased;
+}
+main { display: grid; grid-template-columns: minmax(0, 960px); place-content: center; gap: 28px; padding: 40px 20px 20px; }
+h1 { display: grid; justify-items: center; gap: 14px; margin: 0; font: inherit; color: var(--green); }
+h1 svg { width: 64px; overflow: visible; }
+h1 rect { animation: blink 1.2s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+footer { display: flex; justify-content: center; padding: 0 24px 32px; }
+footer a { padding: 8px 12px; color: var(--info); text-decoration: none; transition: color 0.4s; }
+footer a:hover, footer a:focus-visible { color: var(--text); }
+a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-offset: 2px; border-radius: 6px; }
+
+/* Slides sit on top of one another. One waits on the right, and leaves to the left. The old one is
+   nearly gone before the next arrives, so that they never show through each other. */
+#stage { display: grid; }
+.window {
+  grid-area: 1 / 1; position: relative; display: grid; grid-template-rows: 32px minmax(0, 1fr);
+  height: clamp(340px, 58vh, 540px); border-radius: 16px; background: var(--background);
+  opacity: 0; visibility: hidden; transform: translateX(90px);
+}
+.window.on { opacity: 1; visibility: visible; transform: none; transition: opacity 0.6s ease 0.3s, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) 0.3s; }
+.window.gone { transform: translateX(-90px); transition: opacity 0.35s ease, transform 0.45s ease-in, visibility 0s 0.45s; }
+
+/* Light catching the edge of a piece of glass: a bright rim on two opposite sides that drifts
+   slowly round, and a soft glow just inside it. */
+.window::before, .window::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+.window::before {
+  z-index: 1; padding: 1.25px;
+  background: conic-gradient(from var(--shine),
+    rgb(255 255 255 / 0.95), rgb(190 220 255 / 0.4) 9%, rgb(255 255 255 / 0.1) 22%, rgb(255 255 255 / 0.07) 36%,
+    rgb(255 255 255 / 0.8) 50%, rgb(255 225 200 / 0.28) 58%, rgb(255 255 255 / 0.07) 70%, rgb(255 255 255 / 0.1) 84%, rgb(255 255 255 / 0.95));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: shine 24s linear infinite;
+}
+.window::after {
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.1), inset 0 0 22px rgb(255 255 255 / 0.035), 0 24px 70px rgb(0 0 0 / 0.45);
+}
+@keyframes shine { to { --shine: 675deg; } }
+
+.bar { display: flex; align-items: center; gap: 4px; padding: 4px 14px 4px 10px; font-size: 10.5px; white-space: pre; }
+.lights { flex: none; display: flex; gap: 8px; width: 66px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; }
+.lights i:nth-child(3) { background: #28c840; }
+.tab { flex: 0 1 180px; min-width: 0; height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--tab); line-height: 22px; overflow: hidden; text-overflow: ellipsis; }
+.clock { flex: none; margin-left: auto; padding-left: 10px; color: var(--green); }
+
+.panes { display: grid; min-height: 0; }
+.panes.columns { grid-template-columns: 1fr 1fr; }
+.pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 6px 6px; }
+.panes.columns .pane + .pane::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: linear-gradient(transparent, var(--divider) 64px); }
+.panes.stacked { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.panes.stacked .pane:first-child { grid-row: span 2; }
+.panes.stacked .pane:nth-child(3)::before { background: var(--divider); }
+.panes.stacked .pane:nth-child(3) { border-top: 1px solid var(--divider); }
+.output { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: hidden; }
+.output > * { flex: none; }
+.sent { margin: 10px 0; padding: 5px 8px; border-radius: 10px; background: var(--card); overflow-wrap: anywhere; }
+.sent small { display: block; font-size: 10.5px; line-height: 15px; color: var(--info); white-space: pre; overflow: hidden; }
+.sent time { color: var(--green); }
+.line { padding: 0 8px; min-height: 1.2em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.input { flex: none; margin-top: 10px; padding: 7px; border: 1px solid var(--border); border-radius: 10px; }
+.input p { margin: 0; min-height: 1.2em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.input p:first-child { margin-bottom: 4px; color: var(--info); white-space: pre; overflow: hidden; }
+/* Only corners in a corner of the window follow its curve. */
+.input.square-left { border-bottom-left-radius: 0; }
+.input.square-right { border-bottom-right-radius: 0; }
+.cursor { display: inline-block; width: 1ch; height: 1.15em; vertical-align: -0.2em; border: 1px solid var(--cursor); }
+.focus .cursor { background: var(--cursor); }
+.red { color: var(--red); } .green { color: var(--green); } .yellow { color: var(--yellow); }
+.blue { color: var(--blue); } .cyan { color: var(--cyan); } .grey { color: var(--info); } .bold { font-weight: 700; }
+
+#dots { display: flex; justify-content: center; }
+#dots button { padding: 10px 5px; border: 0; background: none; cursor: pointer; }
+#dots span { display: block; width: 8px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--tab); transition: width 0.5s ease, background 0.3s; }
+#dots button:hover span { background: var(--border); }
+#dots [aria-current] span { width: 48px; }
+#dots i { display: block; width: 100%; height: 100%; border-radius: 4px; background: var(--green); transform: translateX(-101%); }
+
+@media (max-width: 640px) {
+  body { font-size: 10px; }
+  main { padding-inline: 12px; }
+  footer a { font-size: 13px; }
+  h1 { font-size: 13px; }
+  .bar, .sent small { font-size: 9px; }
+  .tab { flex-basis: 130px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  h1 rect, .window::before { animation: none; }
+  .window.on, .window.gone { transform: none; transition: none; }
+}
