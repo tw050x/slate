@@ -11,6 +11,7 @@ mod text;
 mod theme;
 mod update;
 mod view;
+mod words;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -316,14 +317,14 @@ impl State {
         [rect.x + padding, bottom - height]
     }
 
-    /// Space between output and the box or card next to it: what is left of an empty line once
+    /// Space between output and the input or card next to it: what is left of an empty line once
     /// a card has reached into it.
     fn space(&self) -> f32 {
         self.renderer.text.cell_height - self.points(theme::COMMAND_PADDING)
     }
 
     /// How far to move output down from its usual rows, so that the space between it and the
-    /// input box is always the same.
+    /// info row is always the same.
     fn output_shift(&self, pane: &Pane) -> f32 {
         if pane.view.ends_with_command() {
             -self.points(theme::COMMAND_PADDING)
@@ -495,7 +496,7 @@ impl State {
     fn clock_columns(&self) -> usize {
         let bar = self.window.inner_size().width as f32 - self.points(theme::TABS_LEFT);
         let tabs = self.tabs.len() as f32 * self.points(theme::TAB_WIDTH_BY_CLOCK);
-        [info::CLOCK_COLUMNS, info::PLAIN_CLOCK_COLUMNS]
+        words::columns()
             .into_iter()
             .find(|columns| tabs + self.clock_width(*columns) <= bar)
             .unwrap_or(0)
@@ -519,9 +520,11 @@ impl State {
     }
 
     fn draw_clock(&mut self) {
-        let fitted = |clock: &str| match self.clock_columns() {
+        let room = self.clock_columns();
+        let [full, _] = words::columns();
+        let fitted = |clock: &str| match room {
             0 => String::new(),
-            info::PLAIN_CLOCK_COLUMNS => info::plain_clock(clock).into(),
+            room if room < full => words::plain(clock).into(),
             _ => clock.into(),
         };
         let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
@@ -704,7 +707,7 @@ impl State {
 
         self.renderer.begin();
         for (id, rect) in self.arrangement.panes.clone() {
-            self.draw_input_box(id, rect);
+            self.draw_info(id, rect);
             let Some(pane) = self.panes.get(&id) else {
                 continue;
             };
@@ -732,6 +735,10 @@ impl State {
                 field_gap,
                 output_shift,
             });
+            drop(term);
+            if id != self.focus() {
+                self.renderer.fade(rect);
+            }
         }
         // Lines that reach the top bar fade out below it.
         let top = self.arrangement.panes.iter().map(|(_, rect)| rect.y);
@@ -816,25 +823,14 @@ impl State {
         panes.chain(names).chain(clock).min()
     }
 
-    /// The box at the bottom of a pane: folder and branch, and room for the input field below
-    /// them.
-    fn draw_input_box(&mut self, id: PaneId, rect: Rect) {
+    /// The folder and branch at the bottom of a pane, with the input field below them.
+    fn draw_info(&mut self, id: PaneId, rect: Rect) {
         let Some(pane) = self.panes.get(&id) else {
             return;
         };
         let cw = self.renderer.text.cell_width;
         let padding = self.points(theme::PADDING);
-        let inside = self.points(theme::BOX_PADDING);
-        let outside = padding - inside;
-        let (x, y) = (rect.x + padding, self.info_top(rect, pane));
-        let top = y - inside;
-        let border = Rect {
-            x: rect.x + outside,
-            y: top,
-            w: rect.w - 2.0 * outside,
-            h: rect.y + rect.h - outside - top,
-        };
-
+        let (mut x, y) = (rect.x + padding, self.info_top(rect, pane));
         let columns = pane.size.columns;
         let (old, new) = (
             info_letters(&pane.old_info, columns),
@@ -842,16 +838,6 @@ impl State {
         );
         let letters = pane.info_swap.left_aligned(&old, &new, (' ', theme::INFO));
 
-        let radius = self.points(theme::BOX_RADIUS);
-        let width = self.points(theme::BORDER_WIDTH).max(1.0);
-        // Only the corners in a corner of the window are rounded to follow it.
-        let size = self.window.inner_size();
-        let at_bottom = rect.y + rect.h >= size.height as f32;
-        let at_left = rect.x <= 0.0;
-        let at_right = rect.x + rect.w >= size.width as f32;
-        let square = [!(at_bottom && at_left), !(at_bottom && at_right)];
-        self.renderer.input_box(border, radius, width, square);
-        let mut x = x;
         for run in letters.chunk_by(|a, b| a.1 == b.1) {
             let text: String = run.iter().map(|(letter, _)| letter).collect();
             self.renderer.label(&text, [x, y], run[0].1);

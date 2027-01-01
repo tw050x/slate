@@ -17,15 +17,15 @@ pub const PADDING: f32 = 14.0;
 /// How far the card behind a submitted command reaches above and below its text, in points. The
 /// rest of the empty line on each side is left as space.
 pub const COMMAND_PADDING: f32 = 5.0;
-/// Space between the edge of the input box and its text, in points.
+/// Space between the edge of a command card and its text, and above the info row, in points.
 pub const BOX_PADDING: f32 = 8.0;
 /// Space between the info row and the input row, in points.
 pub const BOX_ROW_GAP: f32 = 4.0;
-/// Thickness of the border of the input box and tabs, in points.
+/// Thickness of the border of tabs, in points.
 pub const BORDER_WIDTH: f32 = 1.0;
 /// Corner radius macOS gives the window, in points.
 const WINDOW_RADIUS: f32 = 16.0;
-/// Corner radius of the input box and command cards, in points. Shares a centre with the window's
+/// Corner radius of command cards, in points. Shares a centre with the window's
 /// corners, so the gap between the two stays even all the way round.
 pub const BOX_RADIUS: f32 = WINDOW_RADIUS - (PADDING - BOX_PADDING);
 /// Empty strip along the top of the window that holds the traffic lights and drags it, in points.
@@ -63,14 +63,16 @@ pub const CURSOR: Rgb = rgb(0xc5cad0);
 pub const CARD: Rgb = rgb(0x1b1e22);
 /// Behind the current tab.
 pub const TAB: Rgb = rgb(0x343a41);
-/// The border of the input box and tabs.
+/// The border of tabs.
 pub const BORDER: Rgb = rgb(0x434a52);
 /// The clock in the top bar. The same green as the time on submitted commands.
 pub const CLOCK: Rgb = ANSI[2];
-/// The folder in the input box, and the names of tabs in the background.
+/// The folder above the input, and the names of tabs in the background.
 pub const INFO: Rgb = rgb(0x8b939b);
-/// The git branch in the input box.
+/// The git branch above the input.
 pub const BRANCH: Rgb = rgb(0xf87171);
+/// How much panes other than the focused one fade into the background, from 0 to 1.
+pub const INACTIVE_FADE: f32 = 0.45;
 pub const SELECTION: Rgb = rgb(0x3a4047);
 pub const DIVIDER_COLOR: Rgb = rgb(0x2e3237);
 

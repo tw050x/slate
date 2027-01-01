@@ -24,8 +24,6 @@ struct Varying {
     @location(4) @interpolate(flat) size: vec2<f32>,
     @location(5) @interpolate(flat) radius: f32,
     @location(6) @interpolate(flat) width: f32,
-    // 1 for each of the bottom left and right corners that is square.
-    @location(7) @interpolate(flat) square: vec2<f32>,
 }
 
 @vertex
@@ -41,7 +39,6 @@ fn vertex(in: Instance) -> Varying {
     out.size = in.size;
     out.radius = in.uv_pos.x;
     out.width = in.uv_pos.y;
-    out.square = in.uv_size;
     return out;
 }
 
@@ -53,10 +50,8 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
         case 1u: { return vec4<f32>(in.color.rgb, in.color.a * texel.a); } // glyph
         case 3u: {                                                         // rounded border
             let half = in.size / 2.0;
-            let square = select(in.square.x, in.square.y, in.local.x > half.x);
-            let radius = select(in.radius, 0.0, in.local.y > half.y && square > 0.0);
-            let q = abs(in.local - half) - half + radius;
-            let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+            let q = abs(in.local - half) - half + in.radius;
+            let distance = length(max(q, vec2<f32>(0.0))) - in.radius;
             let outer = clamp(0.5 - distance, 0.0, 1.0);
             let inner = clamp(0.5 - distance - in.width, 0.0, 1.0);
             return vec4<f32>(in.color.rgb, in.color.a * (outer - inner));

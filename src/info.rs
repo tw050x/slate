@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::agents;
 use crate::theme::Agent;
+use crate::words;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {
@@ -82,55 +83,11 @@ pub fn clock() -> (String, Duration) {
         libc::localtime_r(&seconds, time.as_mut_ptr());
         time.assume_init()
     };
-    let text = in_words(time.tm_hour as usize, time.tm_min as usize);
+    let text = words::time(time.tm_hour as usize, time.tm_min as usize);
     let left = Duration::from_secs(60)
         .saturating_sub(Duration::from_secs(time.tm_sec as u64))
         .saturating_sub(Duration::from_nanos(now.subsec_nanos().into()));
     (text, left)
-}
-
-/// Columns of the longest time in words, with and without which side of it we are on.
-pub const CLOCK_COLUMNS: usize = 33;
-pub const PLAIN_CLOCK_COLUMNS: usize = 23;
-
-const JUST_PAST: &str = "just past ";
-const NEARLY: &str = "nearly ";
-
-/// The time in words without saying which side of it we are on, for when space is short.
-pub fn plain_clock(clock: &str) -> &str {
-    let plain = clock.strip_prefix(JUST_PAST);
-    plain.or(clock.strip_prefix(NEARLY)).unwrap_or(clock)
-}
-
-/// The time as you would say it: the nearest five minutes, and which side of that it is.
-fn in_words(hour: usize, minute: usize) -> String {
-    const HOURS: [&str; 12] = [
-        "twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-        "eleven",
-    ];
-    const MINUTES: [&str; 7] = [
-        "",
-        "five",
-        "ten",
-        "quarter",
-        "twenty",
-        "twenty-five",
-        "half",
-    ];
-    let this = HOURS[hour % 12];
-    let next = HOURS[(hour + 1) % 12];
-    let side = match minute % 5 {
-        0 => "",
-        1 | 2 => JUST_PAST,
-        _ => NEARLY,
-    };
-    let nearest = match (minute + 2) / 5 {
-        0 => format!("{this} o’clock"),
-        fives @ 1..=6 => format!("{} past {this}", MINUTES[fives]),
-        fives @ 7..=11 => format!("{} to {next}", MINUTES[12 - fives]),
-        _ => format!("{next} o’clock"),
-    };
-    format!("{side}{nearest}")
 }
 
 fn abbreviate(folder: &Path, home: Option<&Path>) -> String {
@@ -291,35 +248,5 @@ mod tests {
         let pid = std::process::id() as libc::pid_t;
         assert_eq!(process_folder(pid), std::env::current_dir().ok());
         assert_eq!(process_folder(-1), None);
-    }
-
-    #[test]
-    fn time_in_words() {
-        assert_eq!(in_words(0, 0), "twelve o’clock");
-        assert_eq!(in_words(9, 2), "just past nine o’clock");
-        assert_eq!(in_words(9, 3), "nearly five past nine");
-        assert_eq!(in_words(13, 15), "quarter past one");
-        assert_eq!(in_words(13, 32), "just past half past one");
-        assert_eq!(in_words(13, 33), "nearly twenty-five to two");
-        assert_eq!(in_words(13, 55), "five to two");
-        assert_eq!(in_words(13, 56), "just past five to two");
-        assert_eq!(in_words(13, 58), "nearly two o’clock");
-        assert_eq!(in_words(23, 59), "nearly twelve o’clock");
-    }
-
-    #[test]
-    fn longest_time_in_words() {
-        let times = || (0..24 * 60).map(|minute| in_words(minute / 60, minute % 60));
-        let columns = |clock: &str| clock.chars().count();
-        assert_eq!(times().map(|t| columns(&t)).max(), Some(CLOCK_COLUMNS));
-        let plain = times().map(|t| columns(plain_clock(&t))).max();
-        assert_eq!(plain, Some(PLAIN_CLOCK_COLUMNS));
-    }
-
-    #[test]
-    fn plain_time_in_words() {
-        assert_eq!(plain_clock("just past five to two"), "five to two");
-        assert_eq!(plain_clock("nearly half past one"), "half past one");
-        assert_eq!(plain_clock("half past one"), "half past one");
     }
 }

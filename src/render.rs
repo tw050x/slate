@@ -295,6 +295,13 @@ impl Renderer {
         self.quads.clear();
     }
 
+    /// Fade everything drawn so far in a pane that isn't the focused one.
+    pub fn fade(&mut self, rect: Rect) {
+        let mut quad = solid([rect.x, rect.y], [rect.w, rect.h], theme::BACKGROUND);
+        quad.color[3] = (theme::INACTIVE_FADE * 255.0) as u8;
+        self.quads.push(quad);
+    }
+
     /// The line between two panes, fading in over `fade` pixels from its top.
     pub fn divider(&mut self, rect: Rect, fade: f32) {
         self.quads.push(Quad {
@@ -313,17 +320,6 @@ impl Renderer {
     /// The border of a tab.
     pub fn outline(&mut self, rect: Rect, radius: f32, width: f32) {
         self.rounded(rect, radius, width, theme::BORDER);
-    }
-
-    /// The border of the input box. `square` says which of its bottom corners, left and right,
-    /// aren't rounded.
-    pub fn input_box(&mut self, rect: Rect, radius: f32, width: f32, square: [bool; 2]) {
-        self.quads.push(Quad {
-            uv_pos: [radius, width],
-            uv_size: square.map(|square| if square { 1.0 } else { 0.0 }),
-            kind: BORDER,
-            ..solid([rect.x, rect.y], [rect.w, rect.h], theme::BORDER)
-        });
     }
 
     fn rounded(&mut self, rect: Rect, radius: f32, border: f32, color: Rgb) {
