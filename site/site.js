@@ -12,6 +12,15 @@ const LEAD_IN = 1300;
 const LEAD_OUT = 1900;
 const SWAP = 14; // ms a letter, when a name or the time changes
 
+// Agents that a tab says are running in it, by the command that starts them, as in src/theme.rs.
+const AGENTS = {
+  claude: ['Claude', '#d97757'],
+  codex: ['Codex', '#dfe2e6'],
+  gemini: ['Gemini', '#7baaf7'],
+  opencode: ['OpenCode', '#fab283'],
+  aider: ['Aider', '#4ade80'],
+};
+
 // A radio signal: static, then what it says, a letter at a time.
 const BARS = '▁▂▃▄▅▆▇█';
 const signal = Array.from({ length: 22 }, (_, t) => [[
@@ -48,8 +57,10 @@ const sonar = Array.from({ length: TURN * 5 }, (_, t) => {
 // Each pane is where it is, and each step is which pane, what is typed and what comes back. Output
 // is lines of text, or of [text, colour] pieces. `frames` are shown one after another in the same
 // place, and `after` waits before a line. Something left `running` doesn't hold up the next step.
+// `tabs` are the ones in the background.
 const SLIDES = [
   {
+    tabs: ['codex', 'gemini'],
     panes: [['~/lighthouse', 'fog']],
     steps: [
       [0, 'git blame lamp.rs', [
@@ -58,11 +69,15 @@ const SLIDES = [
         [['0000000 ', 'red'], ['(nobody  1899) ', 'grey'], ['lamp.answer();']],
       ]],
       [0, 'radio --tune 2182kHz | morse --decode', [{ frames: signal, every: 90 }, { frames: decoded, every: 95 }]],
-      [0, 'whois "$(radio --locate)"', [[['54.7°N 9.9°W', 'cyan'], ['  no land, no vessel, no record']]]],
+      [0, 'claude -p "who wrote line 3?"', [
+        { after: 1100, line: [['⏺ ', 'green'], ['Nobody did. It was there before the file was.']] },
+        { after: 700, line: [['⏺ ', 'green'], ['I would leave the lamp on.']] },
+      ]],
     ],
   },
   {
     layout: 'columns',
+    tabs: ['opencode', 'aider'],
     panes: [['~/lighthouse', 'fog'], ['~', '']],
     steps: [
       [0, 'sonar --watch', [{ frames: sonar, every: 200 }], 'running'],
@@ -75,7 +90,10 @@ const SLIDES = [
         'you   tty1   tonight',
         [['you   tty2   1899', 'red']],
       ]],
-      [1, 'uptime', ['up 127 years, 2 users']],
+      [1, 'codex exec "who is on tty2?"', [
+        { after: 1000, line: [['• ', 'grey'], ['You are.']] },
+        { after: 700, line: [['• ', 'grey'], ['You have been for 127 years.']] },
+      ]],
     ],
   },
 ];
@@ -111,8 +129,14 @@ function change(node, to, right) {
 }
 
 class Slide {
-  constructor({ layout = '', panes, steps }) {
-    this.tab = element('span', 'tab');
+  constructor({ layout = '', tabs, panes, steps }) {
+    this.tab = element('span', 'name');
+    this.pill = element('span', 'pill');
+    const others = tabs.map((agent) => {
+      const pill = element('span', 'pill');
+      this.name(pill, agent);
+      return element('span', 'tab other', element('span', 'name', agent), pill);
+    });
     this.clock = element('span', 'clock', time());
     this.panes = panes.map(([folder, branch]) => {
       const output = element('div', 'output');
@@ -124,7 +148,7 @@ class Slide {
     });
     const lights = element('span', 'lights', element('i'), element('i'), element('i'));
     this.node = element('div', 'window',
-      element('div', 'bar', lights, this.tab, this.clock),
+      element('div', 'bar', lights, element('span', 'tab', this.tab, this.pill), ...others, this.clock),
       element('div', `panes ${layout}`, ...this.panes.map((pane) => pane.node)));
     this.plan(steps);
     this.reset();
@@ -154,6 +178,8 @@ class Slide {
           then(line.after ?? LINE, () => pane.output.append(this.line(line.line ?? line)));
         }
       }
+      // An agent that has answered is gone again by the time the next thing is typed.
+      if (AGENTS[command.split(' ')[0]]) then(LINE * 4, () => this.name(this.pill));
       end = Math.max(end, at);
       if (running) at = sent;
       at += READ;
@@ -173,6 +199,14 @@ class Slide {
     pane.output.append(element('div', 'sent',
       element('small', '', element('time', '', now), `  ${pane.folder}`), `→ ${command}`));
     change(this.tab, command);
+    this.name(this.pill, command.split(' ')[0]);
+  }
+
+  // Show an agent in a tab's pill, or nothing for any other command.
+  name(pill, command) {
+    const [label, color] = AGENTS[command] ?? ['', ''];
+    pill.textContent = label;
+    pill.style.background = color;
   }
 
   line(line) {
@@ -184,6 +218,7 @@ class Slide {
     this.next = 0;
     clearInterval(this.tab.swap);
     this.tab.textContent = this.panes[0].folder.split('/').pop();
+    this.name(this.pill);
     for (const pane of this.panes) {
       pane.output.replaceChildren();
       pane.node.classList.remove('running');

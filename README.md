@@ -25,6 +25,14 @@ Scratch at bottom. Hit return. Answer come above.
 
 Now agent in rock. Agent do work. You sit by fire.
 
+No like that one? Rock not care. Rock hold any:
+
+    → codex
+    → gemini
+    → opencode
+    → copilot
+    → aider
+
 Many agent? Break rock in half. Now two rock.
 
 | Hit | What happen |
@@ -38,7 +46,7 @@ Many agent? Break rock in half. Now two rock.
 | `⌘W` | throw piece away |
 | `⇧↩` | more scratch, no send yet |
 
-Agent in rock? Rock say so, on top. Claude, Codex, many other. Me can count to many.
+Agent in rock? Rock say so, on top. Know seventeen. Me can count to many.
 
 Sun move. Rock say where sun is. Rock use word, not number. Number hard.
 
