@@ -1,6 +1,8 @@
 // The windows on the page: each slide is a small script of commands, typed and answered as slate
 // would. One clock drives the typing and the dot that fills up, so they always agree.
 
+import { inWords, pick } from './words.js';
+
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TYPE = 62; // ms a letter, give or take
 const ENTER = 420; // from the last letter to return
@@ -85,20 +87,10 @@ const element = (tag, name, ...children) => {
   return node;
 };
 
-// The visitor's time, worded as slate's own clock words it (in_words in src/info.rs).
+const language = pick(navigator.languages);
 function time() {
-  const hours = ['twelve', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven'];
-  const minutes = ['', 'five', 'ten', 'quarter', 'twenty', 'twenty-five', 'half'];
   const now = new Date();
-  const minute = now.getMinutes();
-  const here = hours[now.getHours() % 12];
-  const next = hours[(now.getHours() + 1) % 12];
-  const side = ['', 'just past ', 'just past ', 'nearly ', 'nearly '][minute % 5];
-  const fives = Math.floor((minute + 2) / 5);
-  if (fives === 0) return `${side}${here} o’clock`;
-  if (fives <= 6) return `${side}${minutes[fives]} past ${here}`;
-  if (fives <= 11) return `${side}${minutes[12 - fives]} to ${next}`;
-  return `${side}${next} o’clock`;
+  return inWords(language, now.getHours(), now.getMinutes());
 }
 
 // Change a text one letter at a time, in a random order, as src/swap.rs does.
@@ -122,14 +114,12 @@ class Slide {
   constructor({ layout = '', panes, steps }) {
     this.tab = element('span', 'tab');
     this.clock = element('span', 'clock', time());
-    this.panes = panes.map(([folder, branch], i) => {
+    this.panes = panes.map(([folder, branch]) => {
       const output = element('div', 'output');
       const typed = element('span');
       const input = element('div', 'input',
         element('p', '', `${folder}  `, element('span', 'red', branch)),
         element('p', '', '→ ', typed, element('span', 'cursor')));
-      input.classList.toggle('square-left', i > 0);
-      input.classList.toggle('square-right', i < panes.length - 1);
       return { folder, output, typed, node: element('div', 'pane', output, input) };
     });
     const lights = element('span', 'lights', element('i'), element('i'), element('i'));

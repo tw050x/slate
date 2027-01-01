@@ -67,12 +67,11 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .sent small { display: block; font-size: 10.5px; line-height: 15px; color: var(--info); white-space: pre; overflow: hidden; }
 .sent time { color: var(--green); }
 .line { padding: 0 8px; min-height: 1.2em; white-space: pre-wrap; overflow-wrap: anywhere; }
-.input { flex: none; margin-top: 10px; padding: 7px; border: 1px solid var(--border); border-radius: 10px; }
+.input { flex: none; margin-top: 10px; padding: 8px; }
+/* The pane being typed in is the brightest. */
+.pane:not(.focus) > * { opacity: 0.55; }
 .input p { margin: 0; min-height: 1.2em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .input p:first-child { margin-bottom: 4px; color: var(--info); white-space: pre; overflow: hidden; }
-/* Only corners in a corner of the window follow its curve. */
-.input.square-left { border-bottom-left-radius: 0; }
-.input.square-right { border-bottom-right-radius: 0; }
 .cursor { display: inline-block; width: 1ch; height: 1.15em; vertical-align: -0.2em; border: 1px solid var(--cursor); }
 /* There is nowhere to type while something is running. */
 .running .input p:last-child { visibility: hidden; }
