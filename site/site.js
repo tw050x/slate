@@ -13,8 +13,8 @@ const LEAD_IN = 1300;
 const LEAD_OUT = 2600;
 const ARRIVE = 900; // from starting to slide to starting to type
 const FADE = 450; // at the very end
-// When the time changes, as in src/rain.rs: letters start within SPREAD and scramble for a while,
-// and what falls from them takes FALL a row and fades over TRAIL.
+// When the time changes, as in src/rain.rs: code starts to fall within SPREAD, takes FALL a row from
+// ROWS above the time to ROWS below, and fades over TRAIL. Letters it hits scramble for a while.
 const [SPREAD, SCRAMBLE, FALL, TRAIL, FLICKER, ROWS] = [500, 380, 80, 620, 70, 2];
 const CODE = [...'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾅﾆﾇﾈﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾗﾘﾙﾚﾛﾜﾝ012345789:=*+<>'];
 const NOTICEABLE = 500; // how long work has to take before the overview shows it, as in src/activity.rs
@@ -336,7 +336,7 @@ new ResizeObserver(() => {
 if (still) dots[0].button.click();
 else requestAnimationFrame(frame);
 
-// Change the time into the next one, a letter at a time, while code rains from it behind the overview.
+// Change the time into the next one, a letter at a time, while code rains through it from above.
 function change(to) {
   clearInterval(clock.timer);
   rain.replaceChildren();
@@ -347,21 +347,22 @@ function change(to) {
   const [old, target] = [[...from.padStart(length)], [...to.padStart(length)]];
   const any = () => CODE[Math.floor(Math.random() * CODE.length)];
   const begin = old.map((letter, i) => (letter === target[i] ? Infinity : Math.random() * SPREAD));
-  const drops = begin.flatMap((at, i) => (at === Infinity ? [] : Array.from({ length: ROWS }, (_, row) => {
+  const drops = begin.flatMap((at, i) => (at === Infinity ? [] : [-2, -1, 1, 2].map((row) => {
     const drop = element('span', '', any());
-    drop.style.cssText = `right: ${length - 1 - i}ch; top: ${row * 9.5}px; animation: fall ${TRAIL}ms linear ${at + (row + 1) * FALL}ms both`;
+    drop.style.cssText = `right: ${length - 1 - i}ch; top: ${row * 9.5}px; animation: fall ${TRAIL}ms linear ${at + (row + ROWS) * FALL}ms both`;
     return drop;
   })));
   rain.append(...drops);
+  const hit = begin.map((at) => at + ROWS * FALL);
   const start = performance.now();
   clock.timer = setInterval(() => {
     const now = performance.now() - start;
     for (const drop of drops) drop.textContent = any();
     clock.replaceChildren(...target.map((letter, i) => {
-      if (begin[i] === Infinity || now >= begin[i] + SCRAMBLE) return letter;
-      return now < begin[i] ? old[i] : element('b', '', any());
+      if (hit[i] === Infinity || now >= hit[i] + SCRAMBLE) return letter;
+      return now < hit[i] ? old[i] : element('b', '', any());
     }));
-    if (now < SPREAD + ROWS * FALL + TRAIL) return;
+    if (now < SPREAD + 2 * ROWS * FALL + TRAIL) return;
     clearInterval(clock.timer);
     rain.replaceChildren();
     clock.textContent = to;

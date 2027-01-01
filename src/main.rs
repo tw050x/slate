@@ -8,7 +8,6 @@ mod pane;
 mod rain;
 mod render;
 mod shell;
-mod swap;
 mod text;
 mod theme;
 mod update;
@@ -28,7 +27,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Rgb;
 use arboard::Clipboard;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{
@@ -43,7 +42,7 @@ use activity::Status;
 use info::Info;
 use layout::{Arrangement, Frame, Overview, PaneId, Rect, Resize, Strip};
 use pane::{GridSize, Pane, PaneEvent};
-use rain::{Ink, Rain};
+use rain::{Rain, Shown};
 use render::{PaneView, Renderer};
 use view::{INDENT, View};
 
@@ -650,21 +649,23 @@ impl State {
             _ => clock.into(),
         };
         let (old, new) = (fitted(&self.old_clock), fitted(&self.clock));
+        // They end in the same place.
+        let length = old.chars().count().max(new.chars().count());
+        let pad = |text: &str| format!("{text:>length$}").chars().collect::<Vec<_>>();
         let right = self.window.inner_size().width as f32;
         let (y, fall) = (self.top_bar_text(), self.points(theme::RAIN_ROW));
-        for each in self.clock_rain.letters(&old, &new) {
-            let (color, strength) = match each.ink {
-                Ink::Time => (theme::CLOCK, 1.0),
-                Ink::Scrambled => (theme::SCRAMBLED, 1.0),
-                Ink::Drop(left) => (theme::CLOCK, left * theme::RAIN),
+        for each in self.clock_rain.places(&pad(&old), &pad(&new)) {
+            let (letter, color, strength) = match each.shown {
+                Shown::Letter(letter) => (letter, theme::CLOCK, 1.0),
+                Shown::Scrambled(letter) => (letter, theme::SCRAMBLED, 1.0),
+                Shown::Drop(letter, left) => (letter, theme::CLOCK, left * theme::RAIN),
             };
             let place = [
-                right - self.clock_width(each.from_right),
+                right - self.clock_width(length - each.index),
                 y + each.row as f32 * fall,
             ];
-            let mut letter = [0; 4];
-            let letter = each.letter.encode_utf8(&mut letter);
-            self.renderer.small_label(letter, place, color, strength);
+            let letter = letter.to_string();
+            self.renderer.small_label(&letter, place, color, strength);
         }
     }
 
@@ -944,7 +945,6 @@ impl State {
             if !self.visible(id) {
                 continue;
             }
-            self.draw_info(id, rect);
             let Some(pane) = self.panes.get(&id) else {
                 continue;
             };
@@ -963,6 +963,11 @@ impl State {
                 };
                 self.renderer.card(card, radius, theme::CARD);
             }
+            // What falls from it shows on the cards, and behind the text.
+            self.draw_info(id, rect);
+            let Some(pane) = self.panes.get(&id) else {
+                continue;
+            };
             let term = pane.term.lock();
             self.renderer.pane(&PaneView {
                 term: &term,
@@ -1042,15 +1047,16 @@ impl State {
 
     /// When to draw the next letter of any text that is changing.
     fn next_swap(&self) -> Option<Instant> {
-        let panes = self.panes.values().filter_map(|pane| {
-            let length = |info: &Info| {
-                let branch = info.branch.as_deref().unwrap_or_default();
-                info.folder.chars().count() + INFO_GAP + branch.chars().count()
-            };
-            let length = length(&pane.info).max(length(&pane.old_info));
-            pane.info_swap.next(length)
+        let shown = self
+            .panes
+            .iter()
+            .filter(|(id, pane)| !pane.bare && self.visible(**id));
+        let panes = shown.filter_map(|(_, pane)| {
+            let [old, new] = info_change(pane);
+            pane.info_rain.next(&old, &new)
         });
-        let clock = self.clock_rain.next(&self.old_clock, &self.clock);
+        let clocks = [&self.old_clock, &self.clock].map(|clock| clock.as_bytes());
+        let clock = self.clock_rain.next(clocks[0], clocks[1]);
         panes.chain(clock).min()
     }
 
@@ -1063,17 +1069,35 @@ impl State {
         let cw = self.renderer.text.cell_width;
         let padding = self.points(theme::PADDING);
         let (mut x, y) = (rect.x + padding, self.info_top(rect, pane));
-        let columns = pane.size.columns;
-        let (old, new) = (
-            info_letters(&pane.old_info, columns),
-            info_letters(&pane.info, columns),
-        );
-        let letters = pane.info_swap.left_aligned(&old, &new, (' ', theme::INFO));
+        let fall = self.points(theme::RAIN_ROW * theme::FONT_SIZE / theme::SMALL_FONT_SIZE);
+        let [old, new] = info_change(pane);
+        let (letters, drops): (Vec<_>, Vec<_>) = pane
+            .info_rain
+            .places(&old, &new)
+            .into_iter()
+            .partition(|each| each.row == 0);
 
+        let letters = letters.into_iter().map(|each| match each.shown {
+            Shown::Letter(letter) => letter,
+            Shown::Scrambled(letter) | Shown::Drop(letter, _) => (letter, theme::SCRAMBLED),
+        });
+        let letters: Vec<_> = letters.collect();
+        let mut left = Vec::new();
         for run in letters.chunk_by(|a, b| a.1 == b.1) {
             let text: String = run.iter().map(|(letter, _)| letter).collect();
-            self.renderer.label(&text, [x, y], run[0].1);
-            x += text.width() as f32 * cw;
+            self.renderer.label(&text, [x, y], run[0].1, 1.0);
+            for (letter, _) in run {
+                left.push(x);
+                x += letter.width().unwrap_or(0) as f32 * cw;
+            }
+        }
+        for each in drops {
+            if let Shown::Drop(letter, strength) = each.shown {
+                let place = [left[each.index], y + each.row as f32 * fall];
+                let strength = strength * theme::RAIN;
+                self.renderer
+                    .label(&letter.to_string(), place, theme::CLOCK, strength);
+            }
         }
     }
 
@@ -1463,6 +1487,16 @@ impl State {
 }
 
 /// The folder and then the branch, each in its colour, in at most `columns`.
+/// The folder and branch before and after they last changed, which start in the same place.
+fn info_change(pane: &Pane) -> [Vec<(char, Rgb)>; 2] {
+    let mut change = [&pane.old_info, &pane.info].map(|info| info_letters(info, pane.size.columns));
+    let length = change[0].len().max(change[1].len());
+    for letters in &mut change {
+        letters.resize(length, (' ', theme::INFO));
+    }
+    change
+}
+
 fn info_letters(info: &Info, columns: usize) -> Vec<(char, Rgb)> {
     let branch = info::fit(info.branch.as_deref().unwrap_or_default(), columns);
     let gap = if branch.is_empty() { 0 } else { INFO_GAP };

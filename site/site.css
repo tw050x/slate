@@ -52,8 +52,8 @@ a:focus-visible, button:focus-visible { outline: 1px solid var(--info); outline-
 .lights i:nth-child(2) { background: #febc2e; }
 .lights i:nth-child(3) { background: #28c840; }
 .clock b { font-weight: 400; color: #b5f2c9; }
-/* Falls from the time and runs behind the overview, like in the app. */
-.rain { position: absolute; right: 9px; top: 20px; color: var(--green); font-size: 10.5px; line-height: 12px; }
+/* Falls through the time from above and runs behind the overview, like in the app. */
+.rain { position: absolute; right: 9px; top: 10.5px; color: var(--green); font-size: 10.5px; line-height: 12px; }
 .rain span { position: absolute; width: 1ch; }
 @keyframes fall { 0% { opacity: 0; } 1% { opacity: 0.8; } 100% { opacity: 0; } }
 .clock { flex: none; margin-left: auto; padding-left: 10px; color: var(--green); }

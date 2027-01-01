@@ -22,8 +22,8 @@ use crate::activity::{Activity, Program};
 use crate::agents;
 use crate::info::Info;
 use crate::layout::PaneId;
+use crate::rain::Rain;
 use crate::shell;
-use crate::swap::Swap;
 use crate::theme;
 use crate::view::View;
 
@@ -92,7 +92,7 @@ pub struct Pane {
     pub info: Info,
     /// What they were before, and when they changed.
     pub old_info: Info,
-    pub info_swap: Swap,
+    pub info_rain: Rain,
     /// When the input field went away, until that is shown.
     pub submitted: Option<Instant>,
     pub activity: Activity,
@@ -146,7 +146,7 @@ impl Pane {
             pty: pty_handle,
             info: Info::default(),
             old_info: Info::default(),
-            info_swap: Swap::start(),
+            info_rain: Rain::start(),
             submitted: None,
             activity: Activity::default(),
             bare: false,
@@ -203,7 +203,7 @@ impl Pane {
             self.old_info = self.info.clone();
         } else if moved {
             self.old_info = old;
-            self.info_swap = Swap::start();
+            self.info_rain = Rain::start();
         }
         changed
     }

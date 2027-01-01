@@ -517,14 +517,18 @@ impl Renderer {
     }
 
     /// Draw a line of plain text with its top left at `pos`.
-    pub fn label(&mut self, text: &str, pos: [f32; 2], color: Rgb) {
-        self.text_line(text, pos, color, false);
+    pub fn label(&mut self, text: &str, pos: [f32; 2], color: Rgb, strength: f32) {
+        self.faded_line(text, pos, color, strength, false);
     }
 
-    /// Like `label`, in small text on the same baseline, and see-through if `strength` is below 1.
+    /// Like `label`, in small text on the same baseline.
     pub fn small_label(&mut self, text: &str, pos: [f32; 2], color: Rgb, strength: f32) {
+        self.faded_line(text, pos, color, strength, true);
+    }
+
+    fn faded_line(&mut self, text: &str, pos: [f32; 2], color: Rgb, strength: f32, small: bool) {
         let start = self.quads.len();
-        self.text_line(text, pos, color, true);
+        self.text_line(text, pos, color, small);
         for quad in &mut self.quads[start..] {
             quad.color[3] = (strength * 255.0).round() as u8;
         }

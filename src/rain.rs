@@ -1,12 +1,12 @@
-//! Changes the time into the next one as if it were raining code: letters scramble before they
-//! settle, and what falls from them runs down behind the overview.
+//! Changes one text into another as if it were raining code: letters fall through it from above,
+//! and the ones they hit scramble before they settle. For the time, and for folders and branches.
 
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};
 
 use crate::theme::{RAIN_FRAME, RAIN_ROWS};
 
-/// Letters start to change at some point within this.
+/// Letters start to fall at some point within this.
 const SPREAD: u64 = 500;
 /// How long a letter scrambles for.
 const SCRAMBLE: u64 = 380;
@@ -20,23 +20,22 @@ const FLICKER: u64 = 70;
 const LETTERS: &str = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾅﾆﾇﾈﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾗﾘﾙﾚﾛﾜﾝ012345789:=*+<>";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ink {
-    /// Part of the time.
-    Time,
+pub enum Shown<T> {
+    /// Part of the text.
+    Letter(T),
     /// On its way to being part of it.
-    Scrambled,
+    Scrambled(char),
     /// Falling, from 1 when it has just got here to 0 when it is gone.
-    Drop(f32),
+    Drop(char, f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Letter {
-    /// Columns from the right end, where the last one is 1.
-    pub from_right: usize,
-    /// Rows below the time.
-    pub row: usize,
-    pub letter: char,
-    pub ink: Ink,
+pub struct Place<T> {
+    /// Which letter of the text this is, or falls through.
+    pub index: usize,
+    /// Rows below the text, or above it if negative.
+    pub row: i32,
+    pub shown: Shown<T>,
 }
 
 pub struct Rain {
@@ -54,58 +53,54 @@ impl Rain {
     }
 
     /// When to draw the next frame, while there is anything to see.
-    pub fn next(&self, from: &str, to: &str) -> Option<Instant> {
-        let length = SPREAD + SCRAMBLE.max(RAIN_ROWS as u64 * FALL + TRAIL);
-        let falling = from != to && self.start.elapsed() < Duration::from_millis(length);
+    pub fn next<T: PartialEq>(&self, from: &[T], to: &[T]) -> Option<Instant> {
+        let length = SPREAD + reaches(0) + SCRAMBLE.max(reaches(RAIN_ROWS) - reaches(0) + TRAIL);
+        let falling = self.start.elapsed() < Duration::from_millis(length) && from != to;
         falling.then(|| Instant::now() + RAIN_FRAME)
     }
 
-    /// Everything to show now, for two times that end in the same place.
-    pub fn letters(&self, from: &str, to: &str) -> Vec<Letter> {
+    /// Everything to show now, for two texts of the same length. What is in row 0 is in order.
+    pub fn places<T: Copy + PartialEq>(&self, from: &[T], to: &[T]) -> Vec<Place<T>> {
         self.at(from, to, self.start.elapsed().as_millis() as u64)
     }
 
-    fn at(&self, from: &str, to: &str, now: u64) -> Vec<Letter> {
-        let length = from.chars().count().max(to.chars().count());
-        let pad = |text: &str| format!("{text:>length$}").chars().collect::<Vec<_>>();
-        let mut letters = Vec::new();
-        for (i, (old, new)) in pad(from).into_iter().zip(pad(to)).enumerate() {
-            let mut show = |row, letter, ink| {
-                letters.push(Letter {
-                    from_right: length - i,
-                    row,
-                    letter,
-                    ink,
-                });
-            };
-            let begin = self.seed.hash_one(i) % SPREAD;
-            if old == new || now >= begin + SCRAMBLE {
-                show(0, new, Ink::Time);
-            } else if now < begin {
-                show(0, old, Ink::Time);
+    fn at<T: Copy + PartialEq>(&self, from: &[T], to: &[T], now: u64) -> Vec<Place<T>> {
+        let mut places = Vec::new();
+        for (index, (old, new)) in from.iter().zip(to).enumerate() {
+            let mut show = |row, shown| places.push(Place { index, row, shown });
+            let begin = self.seed.hash_one(index) % SPREAD;
+            let hit = begin + reaches(0);
+            if old == new || now >= hit + SCRAMBLE {
+                show(0, Shown::Letter(*new));
+            } else if now < hit {
+                show(0, Shown::Letter(*old));
             } else {
-                show(0, self.random(i, 0, now), Ink::Scrambled);
+                show(0, Shown::Scrambled(self.random(index, 0, now)));
             }
             if old == new {
                 continue;
             }
-            for row in 1..=RAIN_ROWS {
-                let age = now.checked_sub(begin + row as u64 * FALL);
+            for row in (-RAIN_ROWS..=RAIN_ROWS).filter(|row| *row != 0) {
+                let age = now.checked_sub(begin + reaches(row));
                 if let Some(age) = age.filter(|age| *age < TRAIL) {
                     let left = 1.0 - age as f32 / TRAIL as f32;
-                    show(row, self.random(i, row, now), Ink::Drop(left));
+                    show(row, Shown::Drop(self.random(index, row, now), left));
                 }
             }
         }
-        letters.retain(|each| each.letter != ' ');
-        letters
+        places
     }
 
-    fn random(&self, column: usize, row: usize, now: u64) -> char {
+    fn random(&self, column: usize, row: i32, now: u64) -> char {
         let hash = self.seed.hash_one((column, row, now / FLICKER)) as usize;
         let count = LETTERS.chars().count();
         LETTERS.chars().nth(hash % count).unwrap_or(' ')
     }
+}
+
+/// How long it takes to fall to a row from the highest one.
+fn reaches(row: i32) -> u64 {
+    (row + RAIN_ROWS) as u64 * FALL
 }
 
 #[cfg(test)]
@@ -113,35 +108,58 @@ mod tests {
     use super::*;
     use unicode_width::UnicodeWidthChar;
 
-    /// The time as it reads at some point, without what falls from it.
-    fn time(letters: &[Letter]) -> String {
-        let row = letters.iter().filter(|each| each.row == 0);
-        row.map(|each| each.letter).collect()
+    fn chars(text: &str) -> Vec<char> {
+        text.chars().collect()
+    }
+
+    /// The text as it reads at some point, if none of it is scrambled.
+    fn text(places: &[Place<char>]) -> Option<String> {
+        let row = places.iter().filter(|each| each.row == 0);
+        row.map(|each| match each.shown {
+            Shown::Letter(letter) => Some(letter),
+            _ => None,
+        })
+        .collect()
     }
 
     #[test]
-    fn one_time_becomes_the_other() {
+    fn one_text_becomes_the_other() {
         let rain = Rain::start();
-        let (from, to) = ("noon", "ten past one");
-        assert_eq!(time(&rain.at(from, to, 0)).len().min(4), 4);
-        let end = rain.at(from, to, SPREAD + SCRAMBLE);
-        assert_eq!(time(&end), "tenpastone");
-        assert_eq!(end.iter().find(|l| l.row == 0).unwrap().from_right, 12);
+        let (from, to) = (chars("        noon"), chars("ten past one"));
+        let end = rain.at(&from, &to, SPREAD + reaches(0) + SCRAMBLE);
+        assert_eq!(text(&end).as_deref(), Some("ten past one"));
         // And then the rain dries up.
-        let later = rain.at(from, to, SPREAD + RAIN_ROWS as u64 * FALL + TRAIL);
-        assert!(later.iter().all(|each| each.ink == Ink::Time));
+        let later = rain.at(&from, &to, SPREAD + reaches(RAIN_ROWS) + TRAIL);
+        assert!(later.iter().all(|each| each.row == 0));
     }
 
     #[test]
-    fn only_falls_from_letters_that_change() {
+    fn falls_through_from_above() {
         let rain = Rain::start();
+        let first = |wanted: i32| {
+            let mut times = (0..2000).step_by(5);
+            times.find(|now| {
+                let places = rain.at(&['a'], &['b'], *now);
+                let mut row = places.iter().filter(|each| each.row == wanted);
+                row.any(|each| !matches!(each.shown, Shown::Letter(_)))
+            })
+        };
+        let rows: Vec<_> = (-RAIN_ROWS..=RAIN_ROWS).map(first).collect();
+        assert!(rows.iter().all(Option::is_some));
+        assert!(rows.is_sorted_by(|a, b| a < b));
+    }
+
+    #[test]
+    fn only_falls_through_letters_that_change() {
+        let rain = Rain::start();
+        let (from, to) = (chars("five to two"), chars("five to ten"));
         for now in (0..2000).step_by(50) {
-            for each in rain.at("five to two", "five to ten", now) {
-                let same = each.from_right > 3;
-                assert!(!same || (each.row == 0 && each.ink == Ink::Time));
+            for each in rain.at(&from, &to, now) {
+                let same = each.index <= 8;
+                assert!(!same || (each.row == 0 && each.shown == Shown::Letter(to[each.index])));
             }
         }
-        assert!(rain.next("noon", "noon").is_none());
+        assert!(rain.next(&to, &to).is_none());
     }
 
     #[test]

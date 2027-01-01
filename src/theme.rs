@@ -82,8 +82,6 @@ pub const SLIDE: Duration = Duration::from_millis(220);
 pub const DIVIDER: f32 = 1.0;
 /// How far a line between panes takes to fade in below the top bar, in points.
 pub const DIVIDER_FADE: f32 = 64.0;
-/// How long each letter takes when a folder changes.
-pub const SWAP_STEP: Duration = Duration::from_millis(12);
 pub const SCROLLBACK: usize = 10_000;
 
 pub const BACKGROUND: Rgb = rgb(0x121416);
@@ -111,12 +109,12 @@ pub const IDLE_FOCUSED: Rgb = rgb(0x3a4047);
 pub const FINISHED: Rgb = ANSI[2];
 /// Panes that are working, when it isn't an agent with a colour of its own.
 pub const WORKING: Rgb = ANSI[4];
-/// Letters of the time while they are changing.
+/// Letters of the time, a folder or a branch while they are changing.
 pub const SCRAMBLED: Rgb = rgb(0xb5f2c9);
-/// How brightly letters start to fall from the time when it changes, from 0 to 1.
+/// How brightly letters fall through those at first, from 0 to 1.
 pub const RAIN: f32 = 0.8;
-/// How far they fall, in rows that stay within the overview, and the height of a row in points.
-pub const RAIN_ROWS: usize = 2;
+/// How many rows they fall on each side, and the height of a row in points.
+pub const RAIN_ROWS: i32 = 2;
 pub const RAIN_ROW: f32 = 9.5;
 pub const RAIN_FRAME: Duration = Duration::from_millis(33);
 /// How strongly the focused pane glows while it works, next to 1 for the others. You are already
